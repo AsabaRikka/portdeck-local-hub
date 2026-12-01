@@ -121,7 +121,9 @@ function buildOfflineHtml(projectName, targetPort) {
 </html>`;
 }
 
-function connectDualStack(port, onConnect, onFail) {
+function connectDualStack(port, preferredHost, onConnect, onFail) {
+  const firstHost = preferredHost === '::1' ? '::1' : '127.0.0.1';
+  const secondHost = firstHost === '::1' ? '127.0.0.1' : '::1';
   const tryConnect = (host, fallback) => {
     const sock = net.connect({ host, port });
     let settled = false;
@@ -146,8 +148,8 @@ function connectDualStack(port, onConnect, onFail) {
       }
     });
   };
-  tryConnect('127.0.0.1', () => {
-    tryConnect('::1', onFail);
+  tryConnect(firstHost, () => {
+    tryConnect(secondHost, onFail);
   });
 }
 
@@ -290,15 +292,19 @@ class LanShareManager extends EventEmitter {
         clientReq.pipe(proxyReq);
       };
 
-      // Buffer request body for safe IPv4 -> IPv6 fallback on small/no-body GET/HEAD requests
+      // Buffer request body for safe IPv4 <-> IPv6 fallback on small/no-body GET/HEAD requests,
+      // prioritizing the exact detected loopback family (`target.host`: '::1' vs '127.0.0.1').
+      const firstHost = target.host === '::1' ? '::1' : '127.0.0.1';
+      const secondHost = firstHost === '::1' ? '127.0.0.1' : '::1';
       if (clientReq.method === 'GET' || clientReq.method === 'HEAD') {
-        forwardToHost('127.0.0.1', () => {
-          forwardToHost('::1', null);
+        forwardToHost(firstHost, () => {
+          forwardToHost(secondHost, null);
         });
       } else {
         // For POST/PUT/PATCH with streaming bodies, detect reachable loopback stack first
         connectDualStack(
           target.port,
+          firstHost,
           (probeSock) => {
             const remoteFamily = probeSock.remoteFamily;
             probeSock.destroy();
@@ -315,7 +321,7 @@ class LanShareManager extends EventEmitter {
       }
     });
 
-    // Full WebSocket / HMR upgrade tunneling with 127.0.0.1 -> ::1 dual-stack fallback
+    // Full WebSocket / HMR upgrade tunneling with host-aware dual-stack fallback
     server.on('upgrade', (req, clientSocket, head) => {
       const target = record.targetResolver();
       if (!target || !target.port) {
@@ -325,6 +331,7 @@ class LanShareManager extends EventEmitter {
 
       connectDualStack(
         target.port,
+        target.host,
         (upstreamSocket) => {
           const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
           for (let i = 0; i < req.rawHeaders.length; i += 2) {

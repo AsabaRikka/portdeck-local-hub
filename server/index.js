@@ -115,8 +115,15 @@ function resolveLanTargetForProject(projectId) {
       (project.frontend?.type === 'integrated' && rt.backend.status === 'running') ||
       (rt.backend.status === 'running' && !project.frontend?.command)
   );
+  const feHost =
+    (rt.frontend.status === 'running' && rt.frontend.detectedHost) ||
+    (rt.combined.status === 'running' && rt.combined.detectedHost) ||
+    (project.frontend?.type === 'integrated' && rt.backend.status === 'running' && rt.backend.detectedHost) ||
+    (rt.backend.status === 'running' && !project.frontend?.port && rt.backend.detectedHost) ||
+    '127.0.0.1';
   return {
     port: fePort ? Number(fePort) : null,
+    host: feHost,
     name: project.name,
     running,
   };

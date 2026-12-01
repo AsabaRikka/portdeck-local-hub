@@ -4,10 +4,13 @@ import { normalizePath } from './store.js';
 
 const CACHE_TTL_MS = 3000;
 const TITLE_CACHE_TTL_MS = 15000;
-const titleCache = new Map(); // port -> { ts, title }
+const titleCache = new Map(); // `${host}:${port}` -> { ts, title }
 
-function probeHttpTitle(port, timeoutMs = 450) {
-  const cached = titleCache.get(port);
+function probeHttpTitle(port, preferredHost = '127.0.0.1', timeoutMs = 450) {
+  const firstHost = preferredHost === '::1' ? '::1' : '127.0.0.1';
+  const secondHost = firstHost === '::1' ? '127.0.0.1' : '::1';
+  const cacheKey = `${firstHost}:${port}`;
+  const cached = titleCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < TITLE_CACHE_TTL_MS) {
     return Promise.resolve(cached.title);
   }
@@ -19,7 +22,7 @@ function probeHttpTitle(port, timeoutMs = 450) {
       if (settled) return;
       settled = true;
       clearTimeout(hardTimer);
-      titleCache.set(port, { ts: Date.now(), title });
+      titleCache.set(cacheKey, { ts: Date.now(), title });
       resolve(title);
     };
 
@@ -78,15 +81,15 @@ function probeHttpTitle(port, timeoutMs = 450) {
       });
     };
 
-    tryHost('127.0.0.1', () => {
-      tryHost('::1', () => finish(''));
+    tryHost(firstHost, () => {
+      tryHost(secondHost, () => finish(''));
     });
   });
 }
 
 function runNetstatListening(excludePort) {
   return new Promise((resolve) => {
-    const pidToPorts = new Map();
+    const pidToPorts = new Map(); // pid -> Map<port, '127.0.0.1' | '::1'>
     if (process.platform !== 'win32') return resolve(pidToPorts);
 
     execFile('netstat', ['-ano'], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
@@ -104,8 +107,13 @@ function runNetstatListening(excludePort) {
         const port = Number(m[1]);
         if (port < 1024 || port > 65535 || port === excludePort) continue;
 
-        if (!pidToPorts.has(pid)) pidToPorts.set(pid, new Set());
-        pidToPorts.get(pid).add(port);
+        const hostFamily = localAddr.startsWith('[') ? '::1' : '127.0.0.1';
+        if (!pidToPorts.has(pid)) pidToPorts.set(pid, new Map());
+        const portMap = pidToPorts.get(pid);
+        // Prefer keeping exact IPv6 binding if IPv4 wasn't explicitly bound for this PID
+        if (!portMap.has(port) || hostFamily === '127.0.0.1') {
+          portMap.set(port, hostFamily);
+        }
       }
       resolve(pidToPorts);
     });
@@ -260,14 +268,18 @@ class LiveProcessDetector {
               name.includes('nginx')
             );
           })
-          .map((p) => ({
-            pid: Number(p.ProcessId),
-            ppid: Number(p.ParentProcessId || 0),
-            name: p.Name || '',
-            CommandLine: p.CommandLine || '',
-            normCmd: normalizeCmd(p.CommandLine || ''),
-            ports: Array.from(pidToPorts.get(Number(p.ProcessId)) || []).sort((a, b) => a - b),
-          }))
+          .map((p) => {
+            const portHostMap = pidToPorts.get(Number(p.ProcessId)) || new Map();
+            return {
+              pid: Number(p.ProcessId),
+              ppid: Number(p.ParentProcessId || 0),
+              name: p.Name || '',
+              CommandLine: p.CommandLine || '',
+              normCmd: normalizeCmd(p.CommandLine || ''),
+              portHosts: portHostMap,
+              ports: Array.from(portHostMap.keys()).sort((a, b) => a - b),
+            };
+          })
           .filter((p) => p.ports.length > 0);
 
         this.cachedOsProcs = relevant;
@@ -429,12 +441,14 @@ class LiveProcessDetector {
       const entry = matchesByProject.get(pid);
 
       const primaryPort = proc.ports[0];
+      const primaryHost = proc.portHosts?.get(primaryPort) || '127.0.0.1';
       const info = {
         status: 'running',
         pid: proc.pid,
         startedAt: null,
         detectedUrl: `http://localhost:${primaryPort}`,
         detectedPort: primaryPort,
+        detectedHost: primaryHost,
         exitCode: null,
         external: true,
         processName: proc.name,
@@ -461,25 +475,33 @@ class LiveProcessDetector {
       }
     }
 
-    // Probe live HTTP <title> for matched running ports in parallel (fast 450ms timeout, cached)
-    const portsToProbe = new Set();
+    // Probe live HTTP <title> for matched running (host, port) pairs in parallel (fast 450ms timeout, cached)
+    const hostPortsToProbe = new Map(); // `${host}:${port}` -> { host, port }
     for (const entry of matchesByProject.values()) {
-      if (entry.frontend?.detectedPort) portsToProbe.add(entry.frontend.detectedPort);
-      if (entry.backend?.detectedPort) portsToProbe.add(entry.backend.detectedPort);
+      if (entry.frontend?.detectedPort) {
+        const h = entry.frontend.detectedHost || '127.0.0.1';
+        hostPortsToProbe.set(`${h}:${entry.frontend.detectedPort}`, { host: h, port: entry.frontend.detectedPort });
+      }
+      if (entry.backend?.detectedPort) {
+        const h = entry.backend.detectedHost || '127.0.0.1';
+        hostPortsToProbe.set(`${h}:${entry.backend.detectedPort}`, { host: h, port: entry.backend.detectedPort });
+      }
     }
     const probedTitles = new Map();
     await Promise.all(
-      Array.from(portsToProbe).map(async (pt) => {
-        const title = await probeHttpTitle(pt);
-        if (title) probedTitles.set(pt, title);
+      Array.from(hostPortsToProbe.entries()).map(async ([k, { host, port }]) => {
+        const title = await probeHttpTitle(port, host);
+        if (title) probedTitles.set(k, title);
       })
     );
     for (const entry of matchesByProject.values()) {
-      if (entry.frontend?.detectedPort && probedTitles.has(entry.frontend.detectedPort)) {
-        entry.frontend.liveTitle = probedTitles.get(entry.frontend.detectedPort);
+      if (entry.frontend?.detectedPort) {
+        const k = `${entry.frontend.detectedHost || '127.0.0.1'}:${entry.frontend.detectedPort}`;
+        if (probedTitles.has(k)) entry.frontend.liveTitle = probedTitles.get(k);
       }
-      if (entry.backend?.detectedPort && probedTitles.has(entry.backend.detectedPort)) {
-        entry.backend.liveTitle = probedTitles.get(entry.backend.detectedPort);
+      if (entry.backend?.detectedPort) {
+        const k = `${entry.backend.detectedHost || '127.0.0.1'}:${entry.backend.detectedPort}`;
+        if (probedTitles.has(k)) entry.backend.liveTitle = probedTitles.get(k);
       }
     }
 

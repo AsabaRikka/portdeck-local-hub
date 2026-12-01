@@ -1,6 +1,7 @@
 import type {
   GitDetail,
   GitOverview,
+  LanShareStatus,
   PortMatrix,
   Project,
   ProjectBrandingInfo,
@@ -340,6 +341,38 @@ export const api = {
     }>(`/api/projects/${projectId}/branding`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  getLanStatus: (refresh = false) =>
+    request<LanShareStatus>(`/api/lan/status${refresh ? '?refresh=1' : ''}`),
+
+  updateLanConfig: (payload: {
+    preferredIp?: string;
+    shareHub?: boolean;
+    hubLanPort?: number;
+  }) =>
+    request<LanShareStatus>('/api/lan/config', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  toggleProjectLanShare: (
+    projectId: string,
+    payload: { enabled?: boolean; lanPort?: number } = {}
+  ) =>
+    request<LanShareStatus>(`/api/lan/projects/${projectId}/toggle`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  shareAllRunningLan: () =>
+    request<LanShareStatus & { startedCount: number }>('/api/lan/share-all-running', {
+      method: 'POST',
+    }),
+
+  stopAllLanShares: () =>
+    request<LanShareStatus>('/api/lan/stop-all', {
+      method: 'POST',
     }),
 };
 

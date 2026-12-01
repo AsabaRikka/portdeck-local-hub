@@ -25,12 +25,16 @@ import {
   updateScanRoot,
   deleteScanRoot,
   touchLastScan,
+  getLanConfig,
+  updateLanConfig,
+  setProjectLanConfig,
 } from './store.js';
 import { scanAgentDirectory, inspectProjectDirectory } from './scanner.js';
 import { reconcileStoreWithDisk } from './reconciler.js';
 import { processManager } from './processManager.js';
 import { buildPortMatrix, findFreePort } from './portProbe.js';
 import { liveDetector } from './liveDetector.js';
+import { lanShareManager, getNetworkInterfaces } from './lanShareManager.js';
 import {
   buildGitOverview,
   getGitDetail,
@@ -54,11 +58,87 @@ import {
 
 const PORT = Number(process.env.PORT || 4160);
 const app = express();
+let lastExternalMatches = new Map();
 
 app.use(cors());
 app.use(express.json({ limit: '5mb' }));
 
-function enrichProject(project, externalMatch = null) {
+function resolveActiveLanIp(lanCfg = getLanConfig()) {
+  const ifaces = getNetworkInterfaces();
+  const preferred = lanCfg.preferredIp;
+  if (preferred && ifaces.some((i) => i.address === preferred)) {
+    return { activeIp: preferred, interfaces: ifaces };
+  }
+  const best = ifaces[0]?.address || '127.0.0.1';
+  return { activeIp: best, interfaces: ifaces };
+}
+
+function resolveLanTargetForProject(projectId) {
+  const project = getProjectById(projectId);
+  if (!project) return null;
+  const isSelfHub = normalizePath(project.path) === normalizePath(ROOT_DIR);
+  if (isSelfHub) {
+    return { port: PORT, name: project.name, running: true };
+  }
+  if (project.frontend?.type === 'static-html') {
+    const entry = (project.frontend.entryFile || 'index.html').replace(/^\/+/, '');
+    const encoded = entry.split('/').map(encodeURIComponent).join('/');
+    return {
+      port: PORT,
+      name: project.name,
+      running: true,
+      staticPreviewPrefix: `/preview/${encodeURIComponent(project.id)}`,
+      staticEntryPath: `/preview/${encodeURIComponent(project.id)}/${encoded}`,
+    };
+  }
+  const ext = lastExternalMatches.get(project.id) || null;
+  const rt = processManager.getProjectRuntime(project.id, ext);
+  const fePort =
+    (rt.frontend.status === 'running' && rt.frontend.detectedPort) ||
+    (rt.combined.status === 'running' && rt.combined.detectedPort) ||
+    (project.frontend?.type === 'integrated' && rt.backend.status === 'running' && rt.backend.detectedPort) ||
+    (rt.backend.status === 'running' && !project.frontend?.port && rt.backend.detectedPort) ||
+    project.frontend?.port ||
+    (project.frontend?.type === 'integrated' ? project.backend?.port : null) ||
+    project.backend?.port ||
+    null;
+  const running = Boolean(
+    rt.frontend.status === 'running' ||
+      rt.combined.status === 'running' ||
+      (project.frontend?.type === 'integrated' && rt.backend.status === 'running') ||
+      (rt.backend.status === 'running' && !project.frontend?.command)
+  );
+  return {
+    port: fePort ? Number(fePort) : null,
+    name: project.name,
+    running,
+  };
+}
+
+function getProjectLanShareInfo(projectId, isSelfHub, activeIp) {
+  const key = isSelfHub ? 'hub' : `prj:${projectId}`;
+  const rec = lanShareManager.getActiveRecord(key);
+  if (!rec) {
+    const cfg = getLanConfig();
+    const savedPort = isSelfHub ? cfg.hubLanPort : cfg.projects?.[projectId]?.lanPort || null;
+    return {
+      active: false,
+      lanPort: savedPort,
+      lanUrl: null,
+      requestCount: 0,
+      lastAccessAt: null,
+    };
+  }
+  return {
+    active: true,
+    lanPort: rec.lanPort,
+    lanUrl: `http://${activeIp}:${rec.lanPort}`,
+    requestCount: rec.requestCount,
+    lastAccessAt: rec.lastAccessAt,
+  };
+}
+
+function enrichProject(project, externalMatch = null, activeIpOverride = null) {
   const isSelfHub = normalizePath(project.path) === normalizePath(ROOT_DIR);
   let runtime = processManager.getProjectRuntime(project.id, externalMatch);
   if (isSelfHub) {
@@ -80,10 +160,12 @@ function enrichProject(project, externalMatch = null) {
       anyRunning: true,
     };
   }
+  const activeIp = activeIpOverride || resolveActiveLanIp().activeIp;
   return {
     ...project,
     isSelfHub,
     runtime,
+    lanShare: getProjectLanShareInfo(project.id, isSelfHub, activeIp),
   };
 }
 
@@ -141,9 +223,11 @@ app.get('/api/projects', async (req, res) => {
     force,
     ROOT_DIR
   );
+  lastExternalMatches = matchesByProject;
+  const { activeIp } = resolveActiveLanIp();
   res.json({
-    projects: activeProjects.map((p) => enrichProject(p, matchesByProject.get(p.id))),
-    trashedProjects: trashedProjects.map((p) => enrichProject(p)),
+    projects: activeProjects.map((p) => enrichProject(p, matchesByProject.get(p.id), activeIp)),
+    trashedProjects: trashedProjects.map((p) => enrichProject(p, null, activeIp)),
     unmatchedProcesses,
     scanRoots: store.scanRoots,
     lastScanAt: store.lastScanAt,
@@ -165,13 +249,15 @@ app.post('/api/projects/sync', async (_req, res) => {
       true,
       ROOT_DIR
     );
+    lastExternalMatches = matchesByProject;
+    const { activeIp } = resolveActiveLanIp();
     if (syncReport.changed) {
       broadcast('live-refresh', { ts: Date.now(), syncReport });
     }
     res.json({
       syncReport,
-      projects: activeProjects.map((p) => enrichProject(p, matchesByProject.get(p.id))),
-      trashedProjects: trashedProjects.map((p) => enrichProject(p)),
+      projects: activeProjects.map((p) => enrichProject(p, matchesByProject.get(p.id), activeIp)),
+      trashedProjects: trashedProjects.map((p) => enrichProject(p, null, activeIp)),
       unmatchedProcesses,
       scanRoots: store.scanRoots,
       lastScanAt: store.lastScanAt,
@@ -1017,6 +1103,231 @@ app.post('/api/system/open-editor', (req, res) => {
   res.json({ ok: true });
 });
 
+// LAN Share Gateway API
+async function buildLanStatus(forceLive = false) {
+  const projects = getProjects();
+  const { matchesByProject } = await liveDetector.detectForProjects(
+    projects,
+    processManager.getManagedPids(),
+    PORT,
+    forceLive,
+    ROOT_DIR
+  );
+  lastExternalMatches = matchesByProject;
+
+  const cfg = getLanConfig();
+  const { activeIp, interfaces } = resolveActiveLanIp(cfg);
+  const hubRec = lanShareManager.getActiveRecord('hub');
+
+  const items = projects
+    .filter((p) => normalizePath(p.path) !== normalizePath(ROOT_DIR))
+    .map((p) => {
+      const target = resolveLanTargetForProject(p.id);
+      const rec = lanShareManager.getActiveRecord(`prj:${p.id}`);
+      const saved = cfg.projects?.[p.id];
+      return {
+        projectId: p.id,
+        name: p.name,
+        folderName: p.folderName,
+        category: p.category,
+        running: Boolean(target?.running),
+        localPort: target?.port || null,
+        localUrl: target?.port ? `http://localhost:${target.port}` : '',
+        enabled: Boolean(rec),
+        active: Boolean(rec),
+        lanPort: rec?.lanPort || saved?.lanPort || null,
+        lanUrl: rec ? `http://${activeIp}:${rec.lanPort}` : null,
+        requestCount: rec?.requestCount || 0,
+        lastAccessAt: rec?.lastAccessAt || null,
+      };
+    });
+
+  const activePorts = [];
+  if (hubRec) activePorts.push(hubRec.lanPort);
+  for (const it of items) {
+    if (it.active && it.lanPort) activePorts.push(it.lanPort);
+  }
+
+  return {
+    interfaces,
+    activeIp,
+    preferredIp: cfg.preferredIp,
+    shareHub: Boolean(hubRec),
+    hubLanPort: hubRec?.lanPort || cfg.hubLanPort || 4161,
+    hubUrl: hubRec ? `http://${activeIp}:${hubRec.lanPort}` : null,
+    hubRequestCount: hubRec?.requestCount || 0,
+    activeCount: items.filter((i) => i.active).length + (hubRec ? 1 : 0),
+    activePorts,
+    items,
+  };
+}
+
+app.get('/api/lan/status', async (req, res) => {
+  try {
+    const status = await buildLanStatus(req.query.refresh === '1');
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/lan/config', async (req, res) => {
+  try {
+    const { preferredIp, shareHub, hubLanPort } = req.body || {};
+    const patch = {};
+    if (preferredIp !== undefined) patch.preferredIp = preferredIp;
+    if (hubLanPort !== undefined && Number(hubLanPort) >= 1025 && Number(hubLanPort) <= 65000) {
+      patch.hubLanPort = Number(hubLanPort);
+    }
+    if (shareHub !== undefined) patch.shareHub = Boolean(shareHub);
+
+    const cfg = updateLanConfig(patch);
+
+    if (shareHub === true || (shareHub === undefined && cfg.shareHub && hubLanPort !== undefined)) {
+      const rec = await lanShareManager.startProxy({
+        key: 'hub',
+        isHub: true,
+        preferredLanPort: cfg.hubLanPort || 4161,
+        targetResolver: () => ({ port: PORT, name: 'Portdeck 控制台', running: true }),
+      });
+      if (rec.lanPort !== cfg.hubLanPort) {
+        updateLanConfig({ hubLanPort: rec.lanPort });
+      }
+    } else if (shareHub === false) {
+      await lanShareManager.stopProxy('hub');
+    }
+
+    const status = await buildLanStatus(false);
+    broadcast('live-refresh', { ts: Date.now() });
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/lan/projects/:id/toggle', async (req, res) => {
+  try {
+    const project = getProjectById(req.params.id);
+    if (!project) return res.status(404).json({ error: '项目不存在' });
+
+    const isSelfHub = normalizePath(project.path) === normalizePath(ROOT_DIR);
+    const { enabled, lanPort } = req.body || {};
+
+    if (isSelfHub) {
+      const wantEnable = enabled !== undefined ? Boolean(enabled) : !lanShareManager.getActiveRecord('hub');
+      const cfg = updateLanConfig({
+        shareHub: wantEnable,
+        ...(lanPort ? { hubLanPort: Number(lanPort) } : {}),
+      });
+      if (wantEnable) {
+        const rec = await lanShareManager.startProxy({
+          key: 'hub',
+          isHub: true,
+          preferredLanPort: cfg.hubLanPort || 4161,
+          targetResolver: () => ({ port: PORT, name: 'Portdeck 控制台', running: true }),
+        });
+        updateLanConfig({ hubLanPort: rec.lanPort });
+      } else {
+        await lanShareManager.stopProxy('hub');
+      }
+      const status = await buildLanStatus(false);
+      broadcast('live-refresh', { ts: Date.now() });
+      return res.json(status);
+    }
+
+    const key = `prj:${project.id}`;
+    const current = lanShareManager.getActiveRecord(key);
+    const wantEnable = enabled !== undefined ? Boolean(enabled) : !current;
+    const saved = getLanConfig().projects?.[project.id];
+
+    if (wantEnable) {
+      const rec = await lanShareManager.startProxy({
+        key,
+        projectId: project.id,
+        preferredLanPort: lanPort ? Number(lanPort) : saved?.lanPort || null,
+        targetResolver: () => resolveLanTargetForProject(project.id),
+      });
+      setProjectLanConfig(project.id, { enabled: true, lanPort: rec.lanPort });
+    } else {
+      await lanShareManager.stopProxy(key);
+      setProjectLanConfig(project.id, { enabled: false, lanPort: current?.lanPort || saved?.lanPort });
+    }
+
+    const status = await buildLanStatus(false);
+    broadcast('live-refresh', { ts: Date.now() });
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/lan/share-all-running', async (_req, res) => {
+  try {
+    const statusBefore = await buildLanStatus(true);
+    let startedCount = 0;
+    for (const item of statusBefore.items) {
+      if (!item.running || item.active) continue;
+      const rec = await lanShareManager.startProxy({
+        key: `prj:${item.projectId}`,
+        projectId: item.projectId,
+        preferredLanPort: item.lanPort || null,
+        targetResolver: () => resolveLanTargetForProject(item.projectId),
+      });
+      setProjectLanConfig(item.projectId, { enabled: true, lanPort: rec.lanPort });
+      startedCount++;
+    }
+    const status = await buildLanStatus(false);
+    broadcast('live-refresh', { ts: Date.now() });
+    res.json({ startedCount, ...status });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/lan/stop-all', async (_req, res) => {
+  try {
+    await lanShareManager.stopAll();
+    const cfg = getLanConfig();
+    const nextProjects = {};
+    for (const [pid, entry] of Object.entries(cfg.projects || {})) {
+      nextProjects[pid] = { ...entry, enabled: false };
+    }
+    updateLanConfig({ shareHub: false, projects: nextProjects });
+    const status = await buildLanStatus(false);
+    broadcast('live-refresh', { ts: Date.now() });
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+async function restoreSavedLanShares() {
+  try {
+    const cfg = getLanConfig();
+    if (cfg.shareHub) {
+      await lanShareManager.startProxy({
+        key: 'hub',
+        isHub: true,
+        preferredLanPort: cfg.hubLanPort || 4161,
+        targetResolver: () => ({ port: PORT, name: 'Portdeck 控制台', running: true }),
+      });
+    }
+    for (const [pid, entry] of Object.entries(cfg.projects || {})) {
+      if (!entry?.enabled) continue;
+      const proj = getProjectById(pid);
+      if (!proj || proj.trashed) continue;
+      await lanShareManager.startProxy({
+        key: `prj:${pid}`,
+        projectId: pid,
+        preferredLanPort: entry.lanPort || null,
+        targetResolver: () => resolveLanTargetForProject(pid),
+      });
+    }
+  } catch (err) {
+    console.error('[Portdeck] Failed to restore LAN shares:', err?.message || err);
+  }
+}
+
 // Built-in Static Preview Proxy: /preview/:id/*
 // Lets any static HTML project (index.html, web_dashboard.html, etc.) open cleanly over HTTP
 app.get('/preview/:id', (req, res) => {
@@ -1048,7 +1359,8 @@ if (fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
 }
 
 const server = app.listen(PORT, '127.0.0.1', () => {
-  console.log(`Portdeck API & Preview server running at http://127.0.0.1:${PORT}`);
+  console.log(`Portdeck API & Preview server running at http://localhost:${PORT}`);
+  restoreSavedLanShares();
 });
 
 // Background watcher: reconcile disk changes + detect externally started/stopped services every 6s when UI is connected
@@ -1065,6 +1377,7 @@ const liveWatchTimer = setInterval(async () => {
       true,
       ROOT_DIR
     );
+    lastExternalMatches = matchesByProject;
     const sigParts = [];
     for (const [pid, m] of matchesByProject.entries()) {
       sigParts.push(`${pid}:${m.frontend?.pid || ''}:${m.frontend?.detectedPort || ''}:${m.backend?.pid || ''}:${m.backend?.detectedPort || ''}`);
@@ -1083,6 +1396,7 @@ const liveWatchTimer = setInterval(async () => {
 async function shutdown() {
   clearInterval(liveWatchTimer);
   console.log('\nShutting down Portdeck and child services...');
+  await lanShareManager.stopAll();
   await processManager.stopAll();
   server.close(() => process.exit(0));
 }

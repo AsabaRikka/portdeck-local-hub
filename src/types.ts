@@ -62,6 +62,52 @@ export interface ProjectRuntime {
   anyRunning: boolean;
 }
 
+export interface ProjectLanShare {
+  active: boolean;
+  lanPort: number | null;
+  lanUrl: string | null;
+  requestCount: number;
+  lastAccessAt: string | null;
+}
+
+export interface NetworkInterfaceInfo {
+  name: string;
+  address: string;
+  netmask: string;
+  kind: 'lan' | 'vpn' | 'virtual';
+  label: string;
+  recommended: boolean;
+}
+
+export interface LanShareItem {
+  projectId: string;
+  name: string;
+  folderName: string;
+  category: ProjectCategory;
+  running: boolean;
+  localPort: number | null;
+  localUrl: string;
+  enabled: boolean;
+  active: boolean;
+  lanPort: number | null;
+  lanUrl: string | null;
+  requestCount: number;
+  lastAccessAt: string | null;
+}
+
+export interface LanShareStatus {
+  interfaces: NetworkInterfaceInfo[];
+  activeIp: string;
+  preferredIp: string;
+  shareHub: boolean;
+  hubLanPort: number;
+  hubUrl: string | null;
+  hubRequestCount: number;
+  activeCount: number;
+  activePorts: number[];
+  items: LanShareItem[];
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -78,6 +124,7 @@ export interface Project {
   frontend: FrontendConfig;
   backend: BackendConfig;
   combinedCommand: string;
+  lanShare?: ProjectLanShare;
   quickLinks?: QuickLink[];
   isSelfHub?: boolean;
   trashed?: boolean;

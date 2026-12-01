@@ -15,6 +15,7 @@ import { AnimatePresence } from 'motion/react';
 import { api, formatRelativeTime } from './api';
 import type {
   GitOverview,
+  LanShareStatus,
   LogEntry,
   PortMatrix,
   Project,
@@ -29,6 +30,7 @@ import { TopBar } from './components/TopBar';
 import { ProjectCard } from './components/ProjectCard';
 import { ScannerPanel } from './components/ScannerPanel';
 import { PortManagerPanel } from './components/PortManagerPanel';
+import { LanSharePanel } from './components/LanSharePanel';
 import { GitCenterPanel } from './components/GitCenterPanel';
 import { TrashPanel } from './components/TrashPanel';
 import { ProjectDrawer, type DrawerTab } from './components/ProjectDrawer';
@@ -49,6 +51,8 @@ export default function App() {
   const [portLoading, setPortLoading] = useState(false);
   const [gitOverview, setGitOverview] = useState<GitOverview | null>(null);
   const [gitLoading, setGitLoading] = useState(false);
+  const [lanStatus, setLanStatus] = useState<LanShareStatus | null>(null);
+  const [lanLoading, setLanLoading] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [activeView, setActiveView] = useState<NavView>('all');
@@ -105,6 +109,18 @@ export default function App() {
     }
   }, []);
 
+  const loadLanStatus = useCallback(async (force = false) => {
+    setLanLoading(true);
+    try {
+      const st = await api.getLanStatus(force);
+      setLanStatus(st);
+    } catch {
+      // silent background failure
+    } finally {
+      setLanLoading(false);
+    }
+  }, []);
+
   const loadData = useCallback(async (forceRefresh = false) => {
     if (forceRefresh) setRefreshingLive(true);
     try {
@@ -116,13 +132,14 @@ export default function App() {
       setLastScanAt(data.lastScanAt);
       loadPortMatrix();
       loadGitOverview();
+      loadLanStatus(false);
     } catch (err: any) {
       notify(err.message || '加载项目列表失败', 'error');
     } finally {
       setLoading(false);
       setRefreshingLive(false);
     }
-  }, [notify, loadPortMatrix, loadGitOverview]);
+  }, [notify, loadPortMatrix, loadGitOverview, loadLanStatus]);
 
   useEffect(() => {
     loadData();
@@ -131,12 +148,14 @@ export default function App() {
   useEffect(() => {
     if (activeView === 'ports') {
       loadPortMatrix();
+    } else if (activeView === 'lan') {
+      loadLanStatus(true);
     } else if (activeView === 'git') {
       loadGitOverview();
     } else if (activeView === 'running') {
       loadData(true);
     }
-  }, [activeView, loadPortMatrix, loadGitOverview, loadData]);
+  }, [activeView, loadPortMatrix, loadLanStatus, loadGitOverview, loadData]);
 
   const gitSummaryById = useMemo(() => {
     const map = new Map<string, GitOverview['items'][number]>();
@@ -394,6 +413,30 @@ export default function App() {
     }
   }
 
+  async function handleToggleLanShare(project: Project) {
+    try {
+      const wantEnable = !project.lanShare?.active;
+      const nextStatus = await api.toggleProjectLanShare(project.id, { enabled: wantEnable });
+      setLanStatus(nextStatus);
+      await loadData(false);
+      if (wantEnable) {
+        const url = project.isSelfHub
+          ? nextStatus.hubUrl
+          : nextStatus.items.find((i) => i.projectId === project.id)?.lanUrl;
+        notify(
+          url
+            ? `已开启「${project.name}」局域网共享：${url}`
+            : `已开启「${project.name}」局域网共享`,
+          'success'
+        );
+      } else {
+        notify(`已关闭「${project.name}」局域网共享`, 'info');
+      }
+    } catch (err: any) {
+      notify(err.message || '切换局域网共享失败', 'error');
+    }
+  }
+
   async function handleTogglePin(project: Project) {
     try {
       const updated = await api.updateProject(project.id, { pinned: !project.pinned });
@@ -498,6 +541,7 @@ export default function App() {
         projects={projects}
         trashedCount={trashedProjects.length}
         conflictCount={portMatrix?.summary.conflictPorts || 0}
+        lanShareCount={lanStatus?.activeCount || projects.filter((p) => p.lanShare?.active).length}
         dirtyGitCount={gitOverview?.summary.dirtyRepos || 0}
         scanRoots={scanRoots}
         onQuickScanRoot={(p) => {
@@ -521,6 +565,7 @@ export default function App() {
             if (
               (activeView === 'scanner' ||
                 activeView === 'ports' ||
+                activeView === 'lan' ||
                 activeView === 'git' ||
                 activeView === 'trash') &&
               q.trim()
@@ -566,6 +611,24 @@ export default function App() {
                 onOpenInspector={(p, tab = 'overview') =>
                   setInspectorState({ projectId: p.id, tab })
                 }
+                onCopyText={handleCopyText}
+                onNotify={notify}
+              />
+            ) : activeView === 'lan' ? (
+              <LanSharePanel
+                status={lanStatus}
+                loading={lanLoading}
+                projects={projects}
+                onRefresh={() => loadLanStatus(true)}
+                onStatusChanged={(next) => {
+                  setLanStatus(next);
+                  loadData(false);
+                }}
+                onStartProject={(p) => {
+                  if (p.combinedCommand) handleStart(p, 'combined');
+                  else if (p.frontend.type === 'dev-server' && p.frontend.command) handleStart(p, 'frontend');
+                  else if (p.backend.enabled && p.backend.command) handleStart(p, 'backend');
+                }}
                 onCopyText={handleCopyText}
                 onNotify={notify}
               />
@@ -729,6 +792,7 @@ export default function App() {
                         }
                         onOpenBranding={(p) => setBrandingProject(p)}
                         onOpenPortManager={() => setActiveView('ports')}
+                        onToggleLanShare={handleToggleLanShare}
                         onTogglePin={handleTogglePin}
                         onTrash={handleTrashProject}
                         onStart={handleStart}

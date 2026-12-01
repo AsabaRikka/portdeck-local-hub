@@ -1,6 +1,7 @@
 import {
   AppWindow,
   Archive,
+  Broadcast,
   Browsers,
   Code,
   Cube,
@@ -19,7 +20,7 @@ import {
 } from '@phosphor-icons/react';
 import type { Project, ProjectCategory, ScanRoot } from '../types';
 
-export type NavView = 'all' | 'running' | 'pinned' | 'ports' | 'git' | 'scanner' | 'trash';
+export type NavView = 'all' | 'running' | 'pinned' | 'ports' | 'lan' | 'git' | 'scanner' | 'trash';
 
 interface SidebarProps {
   activeView: NavView;
@@ -29,6 +30,7 @@ interface SidebarProps {
   projects: Project[];
   trashedCount: number;
   conflictCount: number;
+  lanShareCount: number;
   dirtyGitCount: number;
   scanRoots: ScanRoot[];
   onQuickScanRoot: (rootPath: string) => void;
@@ -54,6 +56,7 @@ export function Sidebar({
   projects,
   trashedCount,
   conflictCount,
+  lanShareCount,
   dirtyGitCount,
   scanRoots,
   onQuickScanRoot,
@@ -140,6 +143,14 @@ export function Sidebar({
               icon={<PlugsConnected size={17} weight={activeView === 'ports' ? 'fill' : 'regular'} />}
               label="端口与地址"
               warningPill={conflictCount > 0 ? `${conflictCount} 冲突` : undefined}
+            />
+            <NavItem
+              active={activeView === 'lan'}
+              onClick={() => onSelectView('lan')}
+              icon={<Broadcast size={17} weight={activeView === 'lan' ? 'fill' : 'regular'} />}
+              label="局域网共享"
+              badge={lanShareCount > 0 ? lanShareCount : undefined}
+              highlightBadge={lanShareCount > 0}
             />
             <NavItem
               active={activeView === 'git'}

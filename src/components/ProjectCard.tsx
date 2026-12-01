@@ -2,6 +2,7 @@ import {
   AppWindow,
   Archive,
   ArrowSquareOut,
+  Broadcast,
   Browsers,
   ClockCounterClockwise,
   Copy,
@@ -30,6 +31,7 @@ interface ProjectCardProps {
   onOpenInspector: (project: Project, tab?: 'overview' | 'logs' | 'git' | 'versions' | 'config') => void;
   onOpenBranding: (project: Project) => void;
   onOpenPortManager: () => void;
+  onToggleLanShare: (project: Project) => void;
   onTogglePin: (project: Project) => void;
   onTrash: (project: Project) => void;
   onStart: (project: Project, target: 'frontend' | 'backend' | 'combined' | 'all') => void;
@@ -95,6 +97,7 @@ export function ProjectCard({
   onOpenInspector,
   onOpenBranding,
   onOpenPortManager,
+  onToggleLanShare,
   onTogglePin,
   onTrash,
   onStart,
@@ -508,6 +511,34 @@ export function ProjectCard({
             </div>
           )}
 
+          {/* Active LAN Share URL Row */}
+          {project.lanShare?.active && project.lanShare.lanUrl && (
+            <div className="flex items-center justify-between gap-1.5 min-w-0 pt-1 border-t border-[#EEF0F4]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                <span className="text-[10px] font-sans font-semibold px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 shrink-0">
+                  局域网
+                </span>
+                <a
+                  href={project.lanShare.lanUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-emerald-700 hover:text-emerald-900 hover:underline truncate"
+                  title={`局域网共享地址：${project.lanShare.lanUrl}`}
+                >
+                  {project.lanShare.lanUrl.replace(/^https?:\/\//, '')}
+                </a>
+              </div>
+              <button
+                onClick={() => onCopyText(project.lanShare!.lanUrl!, '局域网共享地址')}
+                title="复制局域网共享地址"
+                className="p-1 rounded text-[#94A3B8] hover:text-[#111318] hover:bg-white shrink-0 cursor-pointer"
+              >
+                <Copy size={12} />
+              </button>
+            </div>
+          )}
+
           {/* Local Directory Path Row */}
           <div className="flex items-center justify-between gap-1.5 min-w-0 pt-1 border-t border-[#EEF0F4]">
             <div className="flex items-center gap-1.5 min-w-0 text-[#64748B]">
@@ -638,6 +669,24 @@ export function ProjectCard({
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleLanShare(project);
+            }}
+            title={
+              project.lanShare?.active
+                ? `局域网已共享 (${project.lanShare.lanUrl})，点击关闭`
+                : '一键共享该项目前端到局域网'
+            }
+            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              project.lanShare?.active
+                ? 'text-emerald-600 bg-emerald-50 hover:bg-emerald-100'
+                : 'text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#EFF4FF]'
+            }`}
+          >
+            <Broadcast size={15} weight={project.lanShare?.active ? 'fill' : 'regular'} />
+          </button>
           <button
             onClick={(e) => {
               e.stopPropagation();

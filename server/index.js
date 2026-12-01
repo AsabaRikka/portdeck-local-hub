@@ -1,0 +1,990 @@
+import express from 'express';
+import cors from 'cors';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile, spawn } from 'node:child_process';
+import {
+  ROOT_DIR,
+  normalizePath,
+  readStore,
+  getProjects,
+  getTrashedProjects,
+  getProjectById,
+  addProject,
+  batchImportProjects,
+  updateProject,
+  deleteProject,
+  trashProject,
+  restoreProject,
+  restoreAllTrashed,
+  emptyTrashRecords,
+  addProjectVersion,
+  deleteProjectVersion,
+  getScanRoots,
+  addScanRoot,
+  updateScanRoot,
+  deleteScanRoot,
+  touchLastScan,
+} from './store.js';
+import { scanAgentDirectory, inspectProjectDirectory } from './scanner.js';
+import { processManager } from './processManager.js';
+import { buildPortMatrix, findFreePort } from './portProbe.js';
+import { liveDetector } from './liveDetector.js';
+import {
+  buildGitOverview,
+  getGitDetail,
+  initGitRepo,
+  stageGitFiles,
+  unstageGitFiles,
+  discardGitFile,
+  getGitDiff,
+  getCommitDiff,
+  commitGitChanges,
+  checkoutGitBranch,
+  setGitRemote,
+  pushGitRepo,
+  pullGitRepo,
+  fetchGitRepo,
+} from './gitManager.js';
+import {
+  inspectProjectBranding,
+  applyProjectBranding,
+} from './brandingManager.js';
+
+const PORT = Number(process.env.PORT || 4160);
+const app = express();
+
+app.use(cors());
+app.use(express.json({ limit: '5mb' }));
+
+function enrichProject(project, externalMatch = null) {
+  const isSelfHub = normalizePath(project.path) === normalizePath(ROOT_DIR);
+  let runtime = processManager.getProjectRuntime(project.id, externalMatch);
+  if (isSelfHub) {
+    const selfInfo = {
+      status: 'running',
+      pid: process.pid,
+      startedAt: null,
+      detectedUrl: `http://127.0.0.1:${PORT}`,
+      detectedPort: PORT,
+      exitCode: null,
+      external: false,
+      isSelfHub: true,
+      liveTitle: 'Portdeck · 本地 Web 项目控制台',
+    };
+    runtime = {
+      frontend: selfInfo,
+      backend: selfInfo,
+      combined: selfInfo,
+      anyRunning: true,
+    };
+  }
+  return {
+    ...project,
+    isSelfHub,
+    runtime,
+  };
+}
+
+// Health check
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    port: PORT,
+    hubDir: ROOT_DIR,
+    parentDir: path.resolve(ROOT_DIR, '..'),
+  });
+});
+
+// SSE real-time stream for process status & terminal logs
+const sseClients = new Set();
+
+app.get('/api/events', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+
+  sseClients.add(res);
+  req.on('close', () => {
+    sseClients.delete(res);
+  });
+});
+
+function broadcast(event, payload) {
+  const msg = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(msg);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
+processManager.on('status', (data) => broadcast('status', data));
+processManager.on('log', (data) => broadcast('log', data));
+
+// Projects CRUD
+app.get('/api/projects', async (req, res) => {
+  const store = readStore();
+  const activeProjects = store.projects.filter((p) => !p.trashed);
+  const trashedProjects = store.projects.filter((p) => Boolean(p.trashed));
+  const force = req.query.refresh === '1';
+  const { matchesByProject, unmatchedProcesses } = await liveDetector.detectForProjects(
+    activeProjects,
+    processManager.getManagedPids(),
+    PORT,
+    force
+  );
+  res.json({
+    projects: activeProjects.map((p) => enrichProject(p, matchesByProject.get(p.id))),
+    trashedProjects: trashedProjects.map((p) => enrichProject(p)),
+    unmatchedProcesses,
+    scanRoots: store.scanRoots,
+    lastScanAt: store.lastScanAt,
+  });
+});
+
+app.post('/api/projects', (req, res) => {
+  try {
+    const project = addProject(req.body || {});
+    res.status(201).json(enrichProject(project));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/batch', (req, res) => {
+  try {
+    const items = Array.isArray(req.body?.projects) ? req.body.projects : [];
+    const result = batchImportProjects(items);
+    res.status(201).json({
+      imported: result.imported.map(enrichProject),
+      skippedCount: result.skipped.length,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.patch('/api/projects/:id', (req, res) => {
+  const updated = updateProject(req.params.id, req.body || {});
+  if (!updated) return res.status(404).json({ error: '项目不存在' });
+  res.json(enrichProject(updated));
+});
+
+app.delete('/api/projects/:id', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  if (normalizePath(project.path) === normalizePath(ROOT_DIR)) {
+    return res.status(400).json({ error: '不能删除 Portdeck 控制台本身' });
+  }
+  await processManager.stopService(req.params.id, 'all');
+  const ok = deleteProject(req.params.id);
+  if (!ok) return res.status(404).json({ error: '项目不存在' });
+  res.json({ ok: true });
+});
+
+// Quarantine / Trash Bin Endpoints
+app.post('/api/projects/:id/trash', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  if (normalizePath(project.path) === normalizePath(ROOT_DIR)) {
+    return res.status(400).json({ error: 'Portdeck 控制台本身不能放入回收站' });
+  }
+  // Stop any Portdeck-managed services for this project cleanly
+  await processManager.stopService(project.id, 'all');
+  const updated = trashProject(project.id, req.body?.reason || '');
+  res.json(enrichProject(updated));
+});
+
+app.post('/api/projects/:id/restore', (req, res) => {
+  const updated = restoreProject(req.params.id);
+  if (!updated) return res.status(404).json({ error: '项目不存在' });
+  res.json(enrichProject(updated));
+});
+
+app.post('/api/trash/restore-all', (_req, res) => {
+  const count = restoreAllTrashed();
+  res.json({ ok: true, count });
+});
+
+app.post('/api/trash/empty', (_req, res) => {
+  const count = emptyTrashRecords();
+  res.json({ ok: true, count });
+});
+
+// Safely move a trashed project's disk folder to Windows Recycle Bin (recoverable, never rm -rf)
+app.post('/api/projects/:id/recycle-disk', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  if (!project.trashed) {
+    return res.status(400).json({ error: '请先将项目放入回收站 / 隔离箱后再执行磁盘清理' });
+  }
+  if (normalizePath(project.path) === normalizePath(ROOT_DIR)) {
+    return res.status(400).json({ error: '禁止清理控制台自身目录' });
+  }
+
+  await processManager.stopService(project.id, 'all');
+
+  if (project.path && fs.existsSync(project.path)) {
+    if (process.platform !== 'win32') {
+      return res.status(400).json({ error: '仅支持在 Windows 上移入系统回收站' });
+    }
+    const targetPath = path.resolve(project.path).replace(/'/g, "''");
+    const ps = `
+Add-Type -AssemblyName Microsoft.VisualBasic
+[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(
+  '${targetPath}',
+  [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
+  [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin
+)
+`;
+    try {
+      await new Promise((resolve, reject) => {
+        execFile('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true, timeout: 30000 }, (err, _out, stderr) => {
+          if (err) return reject(new Error((stderr || err.message || '移入系统回收站失败').trim()));
+          resolve(true);
+        });
+      });
+    } catch (err) {
+      return res.status(500).json({ error: `移入系统回收站失败（可能有文件被占用）：${err.message}` });
+    }
+  }
+
+  deleteProject(project.id);
+  res.json({ ok: true });
+});
+
+// Version history endpoints
+app.post('/api/projects/:id/versions', (req, res) => {
+  const updated = addProjectVersion(req.params.id, req.body || {});
+  if (!updated) return res.status(404).json({ error: '项目不存在' });
+  res.status(201).json(enrichProject(updated));
+});
+
+app.delete('/api/projects/:id/versions/:versionId', (req, res) => {
+  const updated = deleteProjectVersion(req.params.id, req.params.versionId);
+  if (!updated) return res.status(404).json({ error: '项目不存在' });
+  res.json(enrichProject(updated));
+});
+
+// Process Control endpoints
+app.post('/api/projects/:id/start', (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  const target = req.body?.target || 'backend';
+  try {
+    if (target === 'all') {
+      if (project.combinedCommand) {
+        processManager.startService(project, 'combined');
+      } else {
+        if (project.backend?.enabled && project.backend?.command) {
+          processManager.startService(project, 'backend');
+        }
+        if (project.frontend?.command) {
+          processManager.startService(project, 'frontend');
+        }
+      }
+    } else {
+      processManager.startService(project, target);
+    }
+    updateProject(project.id, { lastOpenedAt: new Date().toISOString() });
+    res.json({ runtime: processManager.getProjectRuntime(project.id) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/stop', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  if (normalizePath(project.path) === normalizePath(ROOT_DIR)) {
+    return res.status(400).json({ error: 'Portdeck 是当前正在运行的控制台本身，不能从内部停止' });
+  }
+  const target = req.body?.target || 'all';
+  await processManager.stopService(project.id, target);
+
+  // Also stop matching externally-detected process(es) if requested
+  try {
+    const { matchesByProject } = await liveDetector.detectForProjects(
+      [project],
+      processManager.getManagedPids(),
+      PORT,
+      true
+    );
+    const ext = matchesByProject.get(project.id);
+    if (ext) {
+      const pidsToKill = new Set();
+      if ((target === 'all' || target === 'frontend' || target === 'combined') && ext.frontend?.pid) {
+        pidsToKill.add(ext.frontend.pid);
+      }
+      if ((target === 'all' || target === 'backend' || target === 'combined') && ext.backend?.pid) {
+        pidsToKill.add(ext.backend.pid);
+      }
+      await Promise.all(
+        Array.from(pidsToKill).map((pid) => liveDetector.killExternalPid(pid).catch(() => {}))
+      );
+    }
+  } catch {}
+
+  const { matchesByProject: afterMatches } = await liveDetector.detectForProjects(
+    [project],
+    processManager.getManagedPids(),
+    PORT,
+    true
+  );
+  res.json({ runtime: processManager.getProjectRuntime(project.id, afterMatches.get(project.id)) });
+});
+
+app.post('/api/system/kill-pid', async (req, res) => {
+  const pid = Number(req.body?.pid);
+  if (!pid) return res.status(400).json({ error: '缺少有效的 PID' });
+  try {
+    await liveDetector.killExternalPid(pid);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/restart', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  const target = req.body?.target || 'backend';
+  try {
+    await processManager.stopService(project.id, target);
+    processManager.startService(project, target);
+    res.json({ runtime: processManager.getProjectRuntime(project.id) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/projects/:id/logs', (req, res) => {
+  res.json(processManager.getLogs(req.params.id));
+});
+
+app.delete('/api/projects/:id/logs', (req, res) => {
+  processManager.clearLogs(req.params.id, req.query.target);
+  res.json({ ok: true });
+});
+
+// Port & Address Visualization Management API
+app.get('/api/ports', async (_req, res) => {
+  try {
+    const projects = getProjects();
+    const { matchesByProject } = await liveDetector.detectForProjects(
+      projects,
+      processManager.getManagedPids(),
+      PORT,
+      true
+    );
+    const matrix = await buildPortMatrix(projects, processManager, PORT, matchesByProject);
+    res.json(matrix);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/ports/suggest', async (req, res) => {
+  try {
+    const role = req.body?.role === 'backend' ? 'backend' : 'frontend';
+    const projects = getProjects();
+    const reserved = new Set([PORT]);
+    for (const p of projects) {
+      if (p.frontend?.port) reserved.add(Number(p.frontend.port));
+      if (p.backend?.port) reserved.add(Number(p.backend.port));
+    }
+    const startPort = Number(req.body?.startPort) || (role === 'backend' ? 3001 : 5173);
+    const port = await findFreePort(startPort, reserved);
+    res.json({ port });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/projects/:id/ports', (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+
+  const { frontendPort, frontendUrl, backendPort, backendHealthUrl } = req.body || {};
+  const nextFrontend = { ...project.frontend };
+  const nextBackend = { ...project.backend };
+
+  if (frontendPort !== undefined) {
+    const pNum = frontendPort ? Number(frontendPort) : null;
+    nextFrontend.port = pNum;
+    if (project.frontend?.type === 'integrated') {
+      nextBackend.port = pNum;
+      nextFrontend.url = pNum ? `http://localhost:${pNum}` : '';
+      nextBackend.healthUrl = pNum ? `http://localhost:${pNum}` : '';
+    } else if (frontendUrl === undefined && nextFrontend.url && /^https?:\/\/(?:localhost|127\.0\.0\.1):\d+/.test(nextFrontend.url) && pNum) {
+      nextFrontend.url = nextFrontend.url.replace(/:\d+/, `:${pNum}`);
+    }
+  }
+  if (frontendUrl !== undefined) {
+    nextFrontend.url = String(frontendUrl).trim();
+  }
+  if (backendPort !== undefined) {
+    const bNum = backendPort ? Number(backendPort) : null;
+    nextBackend.port = bNum;
+    if (project.frontend?.type === 'integrated') {
+      nextFrontend.port = bNum;
+      nextFrontend.url = bNum ? `http://localhost:${bNum}` : '';
+    }
+    if (backendHealthUrl === undefined && bNum) {
+      nextBackend.healthUrl = `http://localhost:${bNum}`;
+    }
+  }
+  if (backendHealthUrl !== undefined) {
+    nextBackend.healthUrl = String(backendHealthUrl).trim();
+  }
+
+  const updated = updateProject(project.id, {
+    frontend: nextFrontend,
+    backend: nextBackend,
+  });
+  res.json(enrichProject(updated));
+});
+
+app.post('/api/ports/resolve-conflicts', async (_req, res) => {
+  try {
+    const projects = getProjects();
+    const usedPorts = new Set([PORT]);
+    const changes = [];
+
+    // First pass: collect ports that are unique, and track duplicates
+    const seen = new Set([PORT]);
+    for (const p of projects) {
+      // Handle frontend port
+      const fePort = p.frontend?.type !== 'static-html' ? p.frontend?.port : null;
+      if (fePort) {
+        if (seen.has(fePort)) {
+          const base = fePort >= 5000 ? 5173 : fePort >= 8000 ? 8000 : 3001;
+          const free = await findFreePort(base, new Set([...seen, ...usedPorts]));
+          seen.add(free);
+          usedPorts.add(free);
+          const patch = {
+            frontend: {
+              ...p.frontend,
+              port: free,
+              url: p.frontend.url && /:\d+/.test(p.frontend.url) ? p.frontend.url.replace(/:\d+/, `:${free}`) : p.frontend.type === 'integrated' ? `http://localhost:${free}` : p.frontend.url,
+            },
+          };
+          if (p.frontend.type === 'integrated') {
+            patch.backend = { ...p.backend, port: free, healthUrl: `http://localhost:${free}` };
+          }
+          updateProject(p.id, patch);
+          changes.push({ projectId: p.id, name: p.name, role: 'frontend', oldPort: fePort, newPort: free });
+        } else {
+          seen.add(fePort);
+          usedPorts.add(fePort);
+        }
+      }
+
+      // Handle separate backend port
+      const bePort = p.backend?.enabled && p.frontend?.type !== 'integrated' ? p.backend?.port : null;
+      if (bePort) {
+        if (seen.has(bePort)) {
+          const base = bePort >= 8000 ? 8000 : 3001;
+          const free = await findFreePort(base, new Set([...seen, ...usedPorts]));
+          seen.add(free);
+          usedPorts.add(free);
+          updateProject(p.id, {
+            backend: {
+              ...p.backend,
+              port: free,
+              healthUrl: `http://localhost:${free}`,
+            },
+          });
+          changes.push({ projectId: p.id, name: p.name, role: 'backend', oldPort: bePort, newPort: free });
+        } else {
+          seen.add(bePort);
+          usedPorts.add(bePort);
+        }
+      }
+    }
+
+    const updatedMatrix = await buildPortMatrix(getProjects(), processManager, PORT);
+    res.json({ changes, matrix: updatedMatrix });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Git Management API
+app.get('/api/git/overview', async (_req, res) => {
+  try {
+    const overview = await buildGitOverview(getProjects());
+    res.json(overview);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/projects/:id/git', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const detail = await getGitDetail(project.path);
+    res.json(detail);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/git/init', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const detail = await initGitRepo(project.path, {
+      createGitignore: req.body?.createGitignore !== false,
+      initialCommit: Boolean(req.body?.initialCommit),
+    });
+    res.json(detail);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/git/stage', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const detail = await stageGitFiles(project.path, req.body?.files);
+    res.json(detail);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/git/unstage', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const detail = await unstageGitFiles(project.path, req.body?.files);
+    res.json(detail);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/git/discard', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const detail = await discardGitFile(
+      project.path,
+      req.body?.filePath,
+      Boolean(req.body?.untracked)
+    );
+    res.json(detail);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/git/diff', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const data = await getGitDiff(
+      project.path,
+      req.body?.filePath,
+      Boolean(req.body?.staged),
+      Boolean(req.body?.untracked)
+    );
+    res.json(data);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/projects/:id/git/commit/:hash', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const data = await getCommitDiff(project.path, req.params.hash);
+    res.json(data);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/git/commit', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const { message, stageAll = true, recordVersion = false, version, versionLabel } = req.body || {};
+    const result = await commitGitChanges(project.path, { message, stageAll });
+    let updatedProject = null;
+    if (recordVersion) {
+      updatedProject = addProjectVersion(project.id, {
+        version: version || project.version,
+        label: versionLabel || 'feat',
+        notes: message,
+        gitCommit: result.commitHash,
+        setAsCurrent: true,
+      });
+    }
+    res.json({
+      ...result,
+      project: updatedProject ? enrichProject(updatedProject) : null,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/git/checkout', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const detail = await checkoutGitBranch(project.path, {
+      branch: req.body?.branch,
+      create: Boolean(req.body?.create),
+    });
+    res.json(detail);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/git/remote', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const detail = await setGitRemote(project.path, req.body?.url || '');
+    res.json(detail);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/git/push', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const detail = await pushGitRepo(project.path);
+    res.json(detail);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/git/pull', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const detail = await pullGitRepo(project.path);
+    res.json(detail);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/git/fetch', async (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const detail = await fetchGitRepo(project.path);
+    res.json(detail);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Frontend Branding (Favicon & Webpage Title) API
+app.get('/api/projects/:id/branding', (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const info = inspectProjectBranding(project);
+    res.json(info);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/branding', (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).json({ error: '项目不存在' });
+  try {
+    const result = applyProjectBranding(project, req.body || {});
+    const patch = {
+      branding: {
+        pageTitle: result.pageTitle,
+        iconDataUrl: result.iconDataUrl,
+        htmlFile: result.htmlFile,
+        updatedAt: result.updatedAt,
+      },
+    };
+    if (req.body?.syncProjectName !== false && result.pageTitle) {
+      patch.name = result.pageTitle;
+    }
+    const updated = updateProject(project.id, patch);
+    res.json({
+      result,
+      project: enrichProject(updated),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Agent Folder Scanner & Roots
+app.get('/api/scan-roots', (_req, res) => {
+  res.json({ scanRoots: getScanRoots() });
+});
+
+app.post('/api/scan-roots', (req, res) => {
+  const { path: rootPath, label } = req.body || {};
+  if (!rootPath) return res.status(400).json({ error: '请提供目录路径' });
+  if (!fs.existsSync(rootPath)) return res.status(400).json({ error: '目录不存在' });
+  const entry = addScanRoot(rootPath, label);
+  res.status(201).json(entry);
+});
+
+app.delete('/api/scan-roots/:id', (req, res) => {
+  const roots = deleteScanRoot(req.params.id);
+  res.json({ scanRoots: roots });
+});
+
+app.patch('/api/scan-roots/:id', (req, res) => {
+  const { label, path: rootPath } = req.body || {};
+  if (rootPath && !fs.existsSync(rootPath)) {
+    return res.status(400).json({ error: '目录不存在' });
+  }
+  const updated = updateScanRoot(req.params.id, { label, path: rootPath });
+  if (!updated) return res.status(404).json({ error: '监听目录不存在' });
+  res.json(updated);
+});
+
+app.post('/api/scan', (req, res) => {
+  const { rootPath, maxDepth = 2 } = req.body || {};
+  if (!rootPath) return res.status(400).json({ error: '请提供要扫描的根目录' });
+  try {
+    const result = scanAgentDirectory(rootPath, Math.min(Math.max(Number(maxDepth) || 2, 1), 3));
+    touchLastScan();
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/scan-all', (req, res) => {
+  const { maxDepth = 2, rootIds } = req.body || {};
+  const depth = Math.min(Math.max(Number(maxDepth) || 2, 1), 3);
+  const allRoots = getScanRoots();
+  const targets =
+    Array.isArray(rootIds) && rootIds.length > 0
+      ? allRoots.filter((r) => rootIds.includes(r.id))
+      : allRoots;
+
+  if (targets.length === 0) {
+    return res.status(400).json({ error: '尚未配置任何 Agent 监听目录' });
+  }
+
+  const seenPaths = new Set();
+  const merged = [];
+  const rootSummaries = [];
+
+  for (const root of targets) {
+    try {
+      const r = scanAgentDirectory(root.path, depth);
+      let added = 0;
+      for (const proj of r.projects) {
+        const key = proj.path.toLowerCase();
+        if (seenPaths.has(key)) continue;
+        seenPaths.add(key);
+        added++;
+        merged.push({
+          ...proj,
+          sourceRootLabel: root.label,
+          sourceRootPath: root.path,
+        });
+      }
+      rootSummaries.push({
+        id: root.id,
+        label: root.label,
+        path: root.path,
+        found: added,
+        ok: true,
+      });
+    } catch (err) {
+      rootSummaries.push({
+        id: root.id,
+        label: root.label,
+        path: root.path,
+        found: 0,
+        ok: false,
+        error: err.message,
+      });
+    }
+  }
+
+  merged.sort((a, b) => {
+    if (a.alreadyImported !== b.alreadyImported) return a.alreadyImported ? 1 : -1;
+    return new Date(b.mtime).getTime() - new Date(a.mtime).getTime();
+  });
+
+  touchLastScan();
+  res.json({
+    rootPath: `全部目录 (${targets.length} 个)`,
+    scannedAt: new Date().toISOString(),
+    totalFound: merged.length,
+    newFound: merged.filter((p) => !p.alreadyImported).length,
+    rootSummaries,
+    projects: merged,
+  });
+});
+
+app.post('/api/inspect-folder', (req, res) => {
+  const { folderPath } = req.body || {};
+  if (!folderPath) return res.status(400).json({ error: '请提供项目目录' });
+  if (!fs.existsSync(folderPath)) return res.status(400).json({ error: '目录不存在' });
+  const detected = inspectProjectDirectory(folderPath);
+  if (!detected) {
+    return res.json({
+      detected: false,
+      fallback: {
+        name: path.basename(path.resolve(folderPath)),
+        folderName: path.basename(path.resolve(folderPath)),
+        path: path.resolve(folderPath),
+        category: 'frontend',
+        stack: [],
+        version: '1.0.0',
+      },
+    });
+  }
+  res.json({ detected: true, project: detected });
+});
+
+// Native Windows helpers
+app.post('/api/system/pick-folder', (_req, res) => {
+  if (process.platform !== 'win32') {
+    return res.status(400).json({ error: '仅支持 Windows 原生目录选择器' });
+  }
+  const psScript = `
+Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = "选择 Agent 项目目录"
+$dialog.UseDescriptionForTitle = $true
+$top = New-Object System.Windows.Forms.Form
+$top.TopMost = $true
+$result = $dialog.ShowDialog($top)
+if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+  Write-Output $dialog.SelectedPath
+}
+`;
+  execFile(
+    'powershell',
+    ['-NoProfile', '-STA', '-Command', psScript],
+    { timeout: 120000, windowsHide: true },
+    (err, stdout) => {
+      if (err) return res.status(500).json({ error: '打开目录选择器失败' });
+      const selected = stdout.trim();
+      res.json({ path: selected || null });
+    }
+  );
+});
+
+app.post('/api/system/open-folder', (req, res) => {
+  const targetPath = req.body?.path;
+  if (!targetPath || !fs.existsSync(targetPath)) {
+    return res.status(400).json({ error: '路径不存在' });
+  }
+  if (process.platform === 'win32') {
+    spawn('explorer.exe', [path.resolve(targetPath)], { detached: true, stdio: 'ignore' }).unref();
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/system/open-editor', (req, res) => {
+  const targetPath = req.body?.path;
+  if (!targetPath || !fs.existsSync(targetPath)) {
+    return res.status(400).json({ error: '路径不存在' });
+  }
+  const child = spawn('code', [path.resolve(targetPath)], {
+    shell: true,
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  child.unref();
+  res.json({ ok: true });
+});
+
+// Built-in Static Preview Proxy: /preview/:id/*
+// Lets any static HTML project (index.html, web_dashboard.html, etc.) open cleanly over HTTP
+app.get('/preview/:id', (req, res) => {
+  const project = getProjectById(req.params.id);
+  if (!project) return res.status(404).send('Project not found');
+  const entry = project.frontend?.entryFile || 'index.html';
+  res.redirect(`/preview/${encodeURIComponent(project.id)}/${entry.replace(/^\/+/, '')}`);
+});
+
+app.use('/preview/:id', (req, res, next) => {
+  const project = getProjectById(req.params.id);
+  if (!project || !project.path || !fs.existsSync(project.path)) {
+    return res.status(404).send('Project folder not found');
+  }
+  return express.static(project.path, {
+    index: ['index.html'],
+    dotfiles: 'ignore',
+  })(req, res, next);
+});
+
+// Serve built frontend in production
+const DIST_DIR = path.join(ROOT_DIR, 'dist');
+if (fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
+  app.use(express.static(DIST_DIR));
+  app.get('/{*splat}', (req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/preview/')) return next();
+    res.sendFile(path.join(DIST_DIR, 'index.html'));
+  });
+}
+
+const server = app.listen(PORT, '127.0.0.1', () => {
+  console.log(`Portdeck API & Preview server running at http://127.0.0.1:${PORT}`);
+});
+
+// Background watcher: detect externally started/stopped services every 6s when UI is connected
+let lastLiveSignature = '';
+const liveWatchTimer = setInterval(async () => {
+  if (sseClients.size === 0) return;
+  try {
+    const projects = getProjects();
+    const { matchesByProject, unmatchedProcesses } = await liveDetector.detectForProjects(
+      projects,
+      processManager.getManagedPids(),
+      PORT,
+      true
+    );
+    const sigParts = [];
+    for (const [pid, m] of matchesByProject.entries()) {
+      sigParts.push(`${pid}:${m.frontend?.pid || ''}:${m.frontend?.detectedPort || ''}:${m.backend?.pid || ''}:${m.backend?.detectedPort || ''}`);
+    }
+    sigParts.sort();
+    sigParts.push(`u:${unmatchedProcesses.map((u) => `${u.pid}:${u.ports.join(',')}`).sort().join('|')}`);
+    const sig = sigParts.join(';');
+    if (sig !== lastLiveSignature) {
+      lastLiveSignature = sig;
+      broadcast('live-refresh', { ts: Date.now() });
+    }
+  } catch {}
+}, 6000);
+
+async function shutdown() {
+  clearInterval(liveWatchTimer);
+  console.log('\nShutting down Portdeck and child services...');
+  await processManager.stopAll();
+  server.close(() => process.exit(0));
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

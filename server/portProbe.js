@@ -1,0 +1,329 @@
+import net from 'node:net';
+import { execFile } from 'node:child_process';
+
+/**
+ * Probe whether a local TCP port is actively listening on 127.0.0.1 or ::1.
+ */
+export function isPortOpen(port, timeoutMs = 250) {
+  return new Promise((resolve) => {
+    if (!port || port < 1 || port > 65535) return resolve(false);
+    let settled = false;
+    const done = (val) => {
+      if (!settled) {
+        settled = true;
+        resolve(val);
+      }
+    };
+
+    const tryHost = (host, onFail) => {
+      const socket = new net.Socket();
+      socket.setTimeout(timeoutMs);
+      socket.once('connect', () => {
+        socket.destroy();
+        done(true);
+      });
+      socket.once('timeout', () => {
+        socket.destroy();
+        onFail();
+      });
+      socket.once('error', () => {
+        socket.destroy();
+        onFail();
+      });
+      socket.connect(port, host);
+    };
+
+    tryHost('127.0.0.1', () => {
+      tryHost('::1', () => done(false));
+    });
+  });
+}
+
+/**
+ * Get a map of listening TCP ports -> PID on Windows using netstat -ano -p tcp.
+ */
+export function getListeningPortPids() {
+  return new Promise((resolve) => {
+    const map = new Map();
+    if (process.platform !== 'win32') return resolve(map);
+
+    execFile('netstat', ['-ano'], { windowsHide: true, timeout: 3000 }, (err, stdout) => {
+      if (err || !stdout) return resolve(map);
+      const lines = stdout.split(/\r?\n/);
+      for (const line of lines) {
+        if (!line.includes('LISTENING')) continue;
+        const parts = line.trim().split(/\s+/);
+        // Format: TCP 127.0.0.1:4160 0.0.0.0:0 LISTENING 12345  OR  TCP [::1]:5175 [::]:0 LISTENING 32496
+        if (parts.length >= 5 && parts[0].toUpperCase() === 'TCP') {
+          const localAddr = parts[1];
+          const pid = Number(parts[4]);
+          const portMatch = localAddr.match(/:(\d+)$/);
+          if (portMatch) {
+            const port = Number(portMatch[1]);
+            if (!map.has(port)) map.set(port, pid);
+          }
+        }
+      }
+      resolve(map);
+    });
+  });
+}
+
+/**
+ * Find the next port starting at `startPort` that is neither in `reservedPorts`
+ * nor currently listening on the OS.
+ */
+export async function findFreePort(startPort, reservedPorts = new Set(), maxAttempts = 200) {
+  let candidate = startPort;
+  for (let i = 0; i < maxAttempts; i++, candidate++) {
+    if (candidate > 65000) break;
+    if (reservedPorts.has(candidate)) continue;
+    const open = await isPortOpen(candidate, 180);
+    if (!open) return candidate;
+  }
+  return startPort + 100;
+}
+
+/**
+ * Build a complete port & address visualization snapshot for all projects.
+ */
+export async function buildPortMatrix(projects, processManager, hubPort = 4160, externalMatches = new Map()) {
+  const osPortPids = await getListeningPortPids();
+
+  // Gather all ports referenced across projects
+  const uniquePorts = new Set([hubPort]);
+  const bindings = [];
+
+  for (const p of projects) {
+    const rt = processManager.getProjectRuntime(p.id, externalMatches.get(p.id));
+
+    // Frontend port binding
+    const feLivePort = rt.frontend.detectedPort || rt.combined.detectedPort || null;
+    const fePort = feLivePort || p.frontend?.port || (p.frontend?.type === 'static-html' ? hubPort : null);
+    const feRunning =
+      rt.frontend.status === 'running' ||
+      rt.combined.status === 'running' ||
+      (p.frontend?.type === 'integrated' && rt.backend.status === 'running') ||
+      p.frontend?.type === 'static-html';
+
+    if (fePort && p.frontend?.type !== 'static-html') {
+      uniquePorts.add(fePort);
+      bindings.push({
+        key: `${p.id}:frontend`,
+        projectId: p.id,
+        projectName: p.name,
+        folderName: p.folderName,
+        category: p.category,
+        role: 'frontend',
+        port: fePort,
+        managedRunning: feRunning,
+        managedPid: rt.frontend.pid || rt.combined.pid || (p.frontend?.type === 'integrated' ? rt.backend.pid : null),
+        url:
+          rt.frontend.detectedUrl ||
+          rt.combined.detectedUrl ||
+          p.frontend?.url ||
+          `http://localhost:${fePort}`,
+      });
+    }
+
+    // Backend port binding (avoid duplicate binding on same port for integrated python/node servers)
+    if (p.backend?.enabled) {
+      const beLivePort = rt.backend.detectedPort || rt.combined.detectedPort || null;
+      const bePort = beLivePort || p.backend?.port || null;
+      if (bePort) {
+        uniquePorts.add(bePort);
+        const sameAsFrontend = fePort === bePort && p.frontend?.type === 'integrated';
+        bindings.push({
+          key: `${p.id}:backend`,
+          projectId: p.id,
+          projectName: p.name,
+          folderName: p.folderName,
+          category: p.category,
+          role: sameAsFrontend ? 'fullstack-single' : 'backend',
+          port: bePort,
+          managedRunning: rt.backend.status === 'running' || rt.combined.status === 'running',
+          managedPid: rt.backend.pid || rt.combined.pid || null,
+          url: rt.backend.detectedUrl || p.backend?.healthUrl || `http://localhost:${bePort}`,
+        });
+      }
+    }
+  }
+
+  // Probe all unique ports in parallel
+  const listeningMap = new Map();
+  await Promise.all(
+    Array.from(uniquePorts).map(async (port) => {
+      const open = osPortPids.has(port) || (await isPortOpen(port, 200));
+      listeningMap.set(port, open);
+    })
+  );
+
+  // Deduplicate bindings where a single integrated server serves both FE & BE on the same port
+  const dedupedBindings = [];
+  const seenProjectPort = new Set();
+  for (const b of bindings) {
+    const ppKey = `${b.projectId}:${b.port}`;
+    if (seenProjectPort.has(ppKey)) {
+      // Upgrade existing entry to fullstack-single
+      const prev = dedupedBindings.find((x) => x.projectId === b.projectId && x.port === b.port);
+      if (prev) prev.role = 'fullstack-single';
+      continue;
+    }
+    seenProjectPort.add(ppKey);
+    dedupedBindings.push(b);
+  }
+
+  // Group by port to detect conflicts (multiple distinct projects sharing one port)
+  const portGroupsMap = new Map();
+  for (const b of dedupedBindings) {
+    if (!portGroupsMap.has(b.port)) {
+      portGroupsMap.set(b.port, []);
+    }
+    portGroupsMap.get(b.port).push(b);
+  }
+
+  const portNodes = [];
+  const conflictPorts = new Set();
+
+  for (const [port, list] of portGroupsMap.entries()) {
+    const distinctProjects = new Set(list.map((x) => x.projectId));
+    const hasConflict = distinctProjects.size > 1;
+    if (hasConflict) conflictPorts.add(port);
+
+    const anyManagedRunning = list.some((x) => x.managedRunning);
+    const isListening = Boolean(listeningMap.get(port));
+    const externalPid = osPortPids.get(port) || null;
+    const isExternalOccupied = isListening && !anyManagedRunning && port !== hubPort;
+
+    let status = 'idle';
+    if (anyManagedRunning) status = 'managed-live';
+    else if (isExternalOccupied) status = 'external-occupied';
+    else if (hasConflict) status = 'conflict';
+
+    portNodes.push({
+      port,
+      status,
+      hasConflict,
+      isListening,
+      isExternalOccupied,
+      externalPid,
+      roles: Array.from(new Set(list.map((x) => x.role))),
+      bindings: list,
+    });
+  }
+
+  // Add Portdeck hub itself as a system node
+  portNodes.push({
+    port: hubPort,
+    status: 'system',
+    hasConflict: false,
+    isListening: true,
+    isExternalOccupied: false,
+    externalPid: process.pid,
+    roles: ['system'],
+    bindings: [
+      {
+        key: 'portdeck:hub',
+        projectId: 'portdeck-hub',
+        projectName: 'Portdeck 控制台 & 静态预览代理',
+        folderName: 'project 60',
+        category: 'fullstack',
+        role: 'system',
+        port: hubPort,
+        managedRunning: true,
+        managedPid: process.pid,
+        url: `http://127.0.0.1:${hubPort}`,
+      },
+    ],
+  });
+
+  portNodes.sort((a, b) => a.port - b.port);
+
+  // Per-project enriched address & port rows
+  const projectRows = projects.map((p) => {
+    const rt = processManager.getProjectRuntime(p.id, externalMatches.get(p.id));
+    const fePort = rt.frontend.detectedPort || rt.combined.detectedPort || p.frontend?.port || null;
+    const bePort = rt.backend.detectedPort || rt.combined.detectedPort || p.backend?.port || null;
+
+    let frontendUrl = '';
+    if (p.frontend?.type === 'static-html') {
+      const entry = (p.frontend.entryFile || 'index.html').replace(/^\/+/, '');
+      const encoded = entry.split('/').map(encodeURIComponent).join('/');
+      frontendUrl = `http://127.0.0.1:${hubPort}/preview/${encodeURIComponent(p.id)}/${encoded}`;
+    } else if (rt.frontend.status === 'running' && rt.frontend.detectedUrl) {
+      frontendUrl = rt.frontend.detectedUrl;
+    } else if (rt.combined.status === 'running' && rt.combined.detectedUrl) {
+      frontendUrl = rt.combined.detectedUrl;
+    } else if (p.frontend?.type === 'integrated') {
+      frontendUrl =
+        (rt.backend.status === 'running' && rt.backend.detectedUrl) ||
+        p.frontend.url ||
+        (bePort ? `http://localhost:${bePort}` : '');
+    } else {
+      frontendUrl = p.frontend?.url || (fePort ? `http://localhost:${fePort}` : '');
+    }
+
+    const backendUrl = p.backend?.enabled
+      ? (rt.backend.status === 'running' && rt.backend.detectedUrl) ||
+        p.backend.healthUrl ||
+        (bePort ? `http://localhost:${bePort}` : '')
+      : '';
+
+    const feLive =
+      p.frontend?.type === 'static-html'
+        ? true
+        : rt.frontend.status === 'running' ||
+          rt.combined.status === 'running' ||
+          (p.frontend?.type === 'integrated' && rt.backend.status === 'running') ||
+          Boolean(fePort && listeningMap.get(fePort));
+
+    const beLive = p.backend?.enabled
+      ? rt.backend.status === 'running' ||
+        rt.combined.status === 'running' ||
+        Boolean(bePort && listeningMap.get(bePort))
+      : false;
+
+    const feConflict = Boolean(fePort && p.frontend?.type !== 'static-html' && conflictPorts.has(fePort));
+    const beConflict = Boolean(bePort && p.backend?.enabled && conflictPorts.has(bePort));
+
+    return {
+      projectId: p.id,
+      name: p.name,
+      folderName: p.folderName,
+      path: p.path,
+      category: p.category,
+      version: p.version,
+      frontend: {
+        type: p.frontend?.type || 'dev-server',
+        port: p.frontend?.type === 'static-html' ? hubPort : fePort,
+        editablePort: p.frontend?.type !== 'static-html',
+        url: frontendUrl,
+        listening: feLive,
+        conflict: feConflict,
+        managedRunning: rt.frontend.status === 'running' || rt.combined.status === 'running',
+      },
+      backend: {
+        enabled: Boolean(p.backend?.enabled),
+        port: bePort,
+        url: backendUrl,
+        listening: beLive,
+        conflict: beConflict,
+        managedRunning: rt.backend.status === 'running' || rt.combined.status === 'running',
+      },
+    };
+  });
+
+  return {
+    checkedAt: new Date().toISOString(),
+    hubPort,
+    summary: {
+      totalPorts: portNodes.filter((n) => n.status !== 'system').length,
+      activeListening: portNodes.filter((n) => n.isListening && n.status !== 'system').length,
+      conflictPorts: conflictPorts.size,
+      externalOccupied: portNodes.filter((n) => n.isExternalOccupied).length,
+    },
+    portNodes,
+    conflictPorts: Array.from(conflictPorts),
+    projectRows,
+  };
+}

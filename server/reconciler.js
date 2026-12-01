@@ -121,12 +121,12 @@ export function reconcileStoreWithDisk(hubRootDir = '', options = {}) {
           // Sync backend port & command when disk config changed (e.g. project 63 merged Curio -> :3001, project 58 -> :8788)
           const nextBackend = { ...(p.backend || {}) };
           let backendChanged = false;
-          if (det.backend?.enabled && det.backend.command && det.backend.command !== p.backend?.command && allowTechSync) {
+          if (det.backend?.enabled && det.backend.command && det.backend.command !== p.backend?.command && (modifiedSinceSync || modifiedAfterTrash)) {
             nextBackend.enabled = true;
             nextBackend.command = det.backend.command;
             backendChanged = true;
           }
-          if (det.backend?.enabled && det.backend.port && det.backend.port !== p.backend?.port && allowTechSync) {
+          if (det.backend?.enabled && det.backend.port && det.backend.port !== p.backend?.port && (modifiedSinceSync || modifiedAfterTrash)) {
             // Avoid accidentally moving a project onto Portdeck's own port
             if (det.backend.port !== hubPort) {
               nextBackend.port = det.backend.port;

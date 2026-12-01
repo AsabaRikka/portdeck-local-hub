@@ -441,13 +441,23 @@ class LiveProcessDetector {
         commandLine: proc.CommandLine,
       };
 
-      const isFe = isFrontendProcess(proc, pm.project);
-      if (isFe && !entry.frontend) {
-        entry.frontend = info;
-      } else if (!entry.backend) {
-        entry.backend = info;
-      } else if (!entry.frontend) {
-        entry.frontend = info;
+      const isIntegratedSinglePort = pm.project.frontend?.type === 'integrated';
+      if (isIntegratedSinglePort) {
+        // For single-gateway integrated apps (e.g. Harness Hub :8788 spawning internal studio API on :61422),
+        // prefer the configured main gateway port as `backend` and don't let internal helper ports hijack `frontend`.
+        const matchesMainPort = Boolean(pm.bePort && proc.ports.includes(pm.bePort));
+        if (!entry.backend || matchesMainPort) {
+          entry.backend = info;
+        }
+      } else {
+        const isFe = isFrontendProcess(proc, pm.project);
+        if (isFe && !entry.frontend) {
+          entry.frontend = info;
+        } else if (!entry.backend) {
+          entry.backend = info;
+        } else if (!entry.frontend) {
+          entry.frontend = info;
+        }
       }
     }
 

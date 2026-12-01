@@ -458,9 +458,13 @@ function detectSplitFolderFullstack(resolved, dirs, files, relativeLabel, readme
  * Must be launched from root via `python -m montage.web`, NOT `python web.py` inside `montage/`.
  */
 function detectPythonPackageWebApp(resolved, dirs, files, relativeLabel, readme, git, batHint, mtime) {
-  const webSubDir = ['web', 'static', 'frontend', 'templates'].find(
-    (d) => dirs.includes(d) && fs.existsSync(path.join(resolved, d, 'index.html'))
-  );
+  const webHtmlRel =
+    ['web', 'static', 'frontend', 'templates']
+      .filter((d) => dirs.includes(d) && fs.existsSync(path.join(resolved, d, 'index.html')))
+      .map((d) => `${d}/index.html`)[0] ||
+    (fs.existsSync(path.join(resolved, 'studio', 'dist', 'index.html')) ? 'studio/dist/index.html' : '') ||
+    (fs.existsSync(path.join(resolved, 'studio', 'index.html')) ? 'studio/index.html' : '') ||
+    (files.includes('index.html') ? 'index.html' : '');
 
   for (const d of dirs) {
     if (IGNORE_DIRS.has(d) || d.startsWith('.')) continue;
@@ -475,18 +479,19 @@ function detectPythonPackageWebApp(resolved, dirs, files, relativeLabel, readme,
         const modBase = modName.replace(/\.py$/, '');
         const moduleCmd = `python -m ${d}.${modBase}`;
         const port = info.port || batHint?.port || null;
-        const htmlRel = webSubDir ? `${webSubDir}/index.html` : '';
+        const htmlRel = webHtmlRel;
         const htmlTitle = htmlRel ? extractHtmlTitle(path.join(resolved, htmlRel)) : '';
         const folderName = path.basename(resolved);
+        const hasFrontendUi = Boolean(htmlRel || dirs.includes('studio'));
 
         return {
-          name: htmlTitle || readme.title || `${d} (${folderName})`,
+          name: readme.title || htmlTitle || `${d} (${folderName})`,
           folderName: relativeLabel || folderName,
           path: resolved,
           description: readme.desc || `Python 模块化 Web 应用 (${d}.${modBase})`,
-          category: webSubDir ? 'fullstack' : 'python-web',
-          stack: [...info.stack, ...(webSubDir ? ['HTML'] : [])],
-          tags: ['Python', '全栈'],
+          category: hasFrontendUi ? 'fullstack' : 'python-web',
+          stack: [...info.stack, ...(hasFrontendUi ? ['HTML'] : [])],
+          tags: hasFrontendUi ? ['全栈', 'Python'] : ['Python', '后端服务'],
           version: '1.0.0',
           gitCommit: git?.gitCommit || '',
           frontend: {
@@ -816,15 +821,16 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '', isInternalS
           ? 'studio/dist/index.html'
           : '';
         const studioTitle = studioDistHtml ? extractHtmlTitle(path.join(resolved, studioDistHtml)) : '';
+        const hasFrontendUi = Boolean(staticHtml || studioDistHtml);
 
         return {
           name: studioTitle || htmlTitle || readme.title || folderName,
           folderName: relativeLabel || folderName,
           path: resolved,
           description: readme.desc || `Python Web 服务 (${pyFile})`,
-          category: 'python-web',
-          stack: [...(info.stack.length ? info.stack : ['Python', 'Web Server']), ...(staticHtml || studioDistHtml ? ['HTML'] : [])],
-          tags: ['Python', '后端服务'],
+          category: hasFrontendUi ? 'fullstack' : 'python-web',
+          stack: [...(info.stack.length ? info.stack : ['Python', 'Web Server']), ...(hasFrontendUi ? ['HTML'] : [])],
+          tags: hasFrontendUi ? ['全栈', 'Python'] : ['Python', '后端服务'],
           version: versionFile || '1.0.0',
           gitCommit: git?.gitCommit || '',
           frontend: {

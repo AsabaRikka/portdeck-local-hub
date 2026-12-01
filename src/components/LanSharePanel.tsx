@@ -358,30 +358,62 @@ export function LanSharePanel({
             <p className="text-[12.5px] text-[#525866] mt-0.5">
               开启后，局域网设备也可以直接打开 Portdeck 面板浏览和启停项目（主控制台 localhost:4160 不受影响）。
             </p>
-            {status.shareHub && status.hubUrl && (
-              <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#EFF4FF] border border-[#1D4ED8]/20 text-[12.5px] font-mono text-[#1D4ED8]">
-                <a
-                  href={status.hubUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hover:underline"
-                >
-                  {status.hubUrl}
-                </a>
-                <button
-                  onClick={() => onCopyText(status.hubUrl!, '控制台局域网地址')}
-                  className="p-0.5 rounded hover:bg-white/70 cursor-pointer"
-                  title="复制地址"
-                >
-                  <Copy size={13} />
-                </button>
-                <button
-                  onClick={() => openQrModal('Portdeck 控制台', status.hubUrl!)}
-                  className="p-0.5 rounded hover:bg-white/70 cursor-pointer"
-                  title="手机扫码打开"
-                >
-                  <QrCode size={14} />
-                </button>
+            {status.shareHub && (status.hubUrl || status.hubTailscaleUrl) && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {status.hubUrl && (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[12px] font-mono text-emerald-800">
+                    <span className="font-sans text-[10.5px] font-semibold text-emerald-700">局域网</span>
+                    <a
+                      href={status.hubUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:underline"
+                    >
+                      {status.hubUrl}
+                    </a>
+                    <button
+                      onClick={() => onCopyText(status.hubUrl!, '控制台局域网地址')}
+                      className="p-0.5 rounded hover:bg-white/70 cursor-pointer"
+                      title="复制局域网地址"
+                    >
+                      <Copy size={12} />
+                    </button>
+                    <button
+                      onClick={() => openQrModal('Portdeck 控制台 (局域网)', status.hubUrl!)}
+                      className="p-0.5 rounded hover:bg-white/70 cursor-pointer"
+                      title="局域网扫码"
+                    >
+                      <QrCode size={13} />
+                    </button>
+                  </div>
+                )}
+                {status.hubTailscaleUrl && status.hubTailscaleUrl !== status.hubUrl && (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EFF4FF] border border-[#1D4ED8]/25 text-[12px] font-mono text-[#1D4ED8]">
+                    <span className="font-sans text-[10.5px] font-semibold">Tailscale</span>
+                    <a
+                      href={status.hubTailscaleUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:underline"
+                    >
+                      {status.hubTailscaleUrl}
+                    </a>
+                    <button
+                      onClick={() => onCopyText(status.hubTailscaleUrl!, '控制台 Tailscale 地址')}
+                      className="p-0.5 rounded hover:bg-white/70 cursor-pointer"
+                      title="复制 Tailscale 地址"
+                    >
+                      <Copy size={12} />
+                    </button>
+                    <button
+                      onClick={() => openQrModal('Portdeck 控制台 (Tailscale)', status.hubTailscaleUrl!)}
+                      className="p-0.5 rounded hover:bg-white/70 cursor-pointer"
+                      title="Tailscale 扫码"
+                    >
+                      <QrCode size={13} />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -503,32 +535,64 @@ export function LanSharePanel({
                       )}
                     </div>
 
-                    {item.active && item.lanUrl ? (
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                        <a
-                          href={item.lanUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 hover:text-emerald-950 text-[12.5px] font-mono font-medium hover:underline"
-                        >
-                          <Broadcast size={13} weight="fill" className="text-emerald-600" />
-                          {item.lanUrl}
-                          <ArrowSquareOut size={12} />
-                        </a>
-                        <button
-                          onClick={() => onCopyText(item.lanUrl!, `${item.name} 局域网地址`)}
-                          className="h-7 px-2 rounded-lg bg-white hover:bg-[#F4F5F7] border border-[#E4E7EC] text-[#475569] text-[11.5px] inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Copy size={12} />
-                          复制
-                        </button>
-                        <button
-                          onClick={() => openQrModal(item.name, item.lanUrl!)}
-                          className="h-7 px-2 rounded-lg bg-white hover:bg-[#EFF4FF] border border-[#E4E7EC] hover:border-[#1D4ED8]/30 text-[#475569] hover:text-[#1D4ED8] text-[11.5px] inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <QrCode size={13} />
-                          手机扫码
-                        </button>
+                    {item.active && (item.lanUrl || item.tailscaleUrl) ? (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {item.lanUrl && (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[12px] font-mono font-medium">
+                            <span className="font-sans text-[10.5px] font-semibold text-emerald-700">局域网</span>
+                            <a
+                              href={item.lanUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="hover:text-emerald-950 hover:underline inline-flex items-center gap-1"
+                            >
+                              {item.lanUrl}
+                              <ArrowSquareOut size={11} />
+                            </a>
+                            <button
+                              onClick={() => onCopyText(item.lanUrl!, `${item.name} 局域网地址`)}
+                              className="p-0.5 rounded hover:bg-white/70 cursor-pointer"
+                              title="复制局域网地址"
+                            >
+                              <Copy size={12} />
+                            </button>
+                            <button
+                              onClick={() => openQrModal(`${item.name} (局域网)`, item.lanUrl!)}
+                              className="p-0.5 rounded hover:bg-white/70 cursor-pointer"
+                              title="局域网扫码"
+                            >
+                              <QrCode size={13} />
+                            </button>
+                          </div>
+                        )}
+                        {item.tailscaleUrl && item.tailscaleUrl !== item.lanUrl && (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EFF4FF] border border-[#1D4ED8]/25 text-[#1D4ED8] text-[12px] font-mono font-medium">
+                            <span className="font-sans text-[10.5px] font-semibold">Tailscale</span>
+                            <a
+                              href={item.tailscaleUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="hover:text-[#1E40AF] hover:underline inline-flex items-center gap-1"
+                            >
+                              {item.tailscaleUrl}
+                              <ArrowSquareOut size={11} />
+                            </a>
+                            <button
+                              onClick={() => onCopyText(item.tailscaleUrl!, `${item.name} Tailscale 地址`)}
+                              className="p-0.5 rounded hover:bg-white/70 cursor-pointer"
+                              title="复制 Tailscale 地址"
+                            >
+                              <Copy size={12} />
+                            </button>
+                            <button
+                              onClick={() => openQrModal(`${item.name} (Tailscale)`, item.tailscaleUrl!)}
+                              className="p-0.5 rounded hover:bg-white/70 cursor-pointer"
+                              title="Tailscale 扫码"
+                            >
+                              <QrCode size={13} />
+                            </button>
+                          </div>
+                        )}
                         {item.requestCount > 0 && (
                           <span className="text-[11px] font-mono text-[#868C98]">
                             已转发 {item.requestCount} 次请求

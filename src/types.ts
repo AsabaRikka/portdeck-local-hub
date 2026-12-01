@@ -66,6 +66,7 @@ export interface ProjectLanShare {
   active: boolean;
   lanPort: number | null;
   lanUrl: string | null;
+  tailscaleUrl?: string | null;
   requestCount: number;
   lastAccessAt: string | null;
 }
@@ -91,6 +92,7 @@ export interface LanShareItem {
   active: boolean;
   lanPort: number | null;
   lanUrl: string | null;
+  tailscaleUrl?: string | null;
   requestCount: number;
   lastAccessAt: string | null;
 }
@@ -98,10 +100,13 @@ export interface LanShareItem {
 export interface LanShareStatus {
   interfaces: NetworkInterfaceInfo[];
   activeIp: string;
+  lanIp?: string | null;
+  tailscaleIp?: string | null;
   preferredIp: string;
   shareHub: boolean;
   hubLanPort: number;
   hubUrl: string | null;
+  hubTailscaleUrl?: string | null;
   hubRequestCount: number;
   activeCount: number;
   activePorts: number[];

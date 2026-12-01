@@ -66,11 +66,18 @@ app.use(express.json({ limit: '5mb' }));
 function resolveActiveLanIp(lanCfg = getLanConfig()) {
   const ifaces = getNetworkInterfaces();
   const preferred = lanCfg.preferredIp;
-  if (preferred && ifaces.some((i) => i.address === preferred)) {
-    return { activeIp: preferred, interfaces: ifaces };
-  }
-  const best = ifaces[0]?.address || '127.0.0.1';
-  return { activeIp: best, interfaces: ifaces };
+  const physicalLan = ifaces.find((i) => i.kind === 'lan');
+  const tailscaleIface = ifaces.find(
+    (i) => /tailscale/i.test(i.name) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(i.address)
+  );
+  const preferredIsLan = preferred && ifaces.some((i) => i.address === preferred && i.kind === 'lan');
+  const lanIp = preferredIsLan ? preferred : physicalLan?.address || null;
+  const tailscaleIp = tailscaleIface?.address || null;
+  const activeIp =
+    preferred && ifaces.some((i) => i.address === preferred)
+      ? preferred
+      : lanIp || tailscaleIp || ifaces[0]?.address || '127.0.0.1';
+  return { activeIp, lanIp: lanIp || activeIp, tailscaleIp, interfaces: ifaces };
 }
 
 function resolveLanTargetForProject(projectId) {
@@ -115,7 +122,8 @@ function resolveLanTargetForProject(projectId) {
   };
 }
 
-function getProjectLanShareInfo(projectId, isSelfHub, activeIp) {
+function getProjectLanShareInfo(projectId, isSelfHub, netInfo) {
+  const { lanIp, activeIp, tailscaleIp } = netInfo;
   const key = isSelfHub ? 'hub' : `prj:${projectId}`;
   const rec = lanShareManager.getActiveRecord(key);
   if (!rec) {
@@ -125,20 +133,23 @@ function getProjectLanShareInfo(projectId, isSelfHub, activeIp) {
       active: false,
       lanPort: savedPort,
       lanUrl: null,
+      tailscaleUrl: null,
       requestCount: 0,
       lastAccessAt: null,
     };
   }
+  const primaryLanIp = lanIp || activeIp;
   return {
     active: true,
     lanPort: rec.lanPort,
-    lanUrl: `http://${activeIp}:${rec.lanPort}`,
+    lanUrl: `http://${primaryLanIp}:${rec.lanPort}`,
+    tailscaleUrl: tailscaleIp ? `http://${tailscaleIp}:${rec.lanPort}` : null,
     requestCount: rec.requestCount,
     lastAccessAt: rec.lastAccessAt,
   };
 }
 
-function enrichProject(project, externalMatch = null, activeIpOverride = null) {
+function enrichProject(project, externalMatch = null, netInfoOverride = null) {
   const isSelfHub = normalizePath(project.path) === normalizePath(ROOT_DIR);
   let runtime = processManager.getProjectRuntime(project.id, externalMatch);
   if (isSelfHub) {
@@ -160,12 +171,12 @@ function enrichProject(project, externalMatch = null, activeIpOverride = null) {
       anyRunning: true,
     };
   }
-  const activeIp = activeIpOverride || resolveActiveLanIp().activeIp;
+  const netInfo = netInfoOverride || resolveActiveLanIp();
   return {
     ...project,
     isSelfHub,
     runtime,
-    lanShare: getProjectLanShareInfo(project.id, isSelfHub, activeIp),
+    lanShare: getProjectLanShareInfo(project.id, isSelfHub, netInfo),
   };
 }
 
@@ -224,10 +235,10 @@ app.get('/api/projects', async (req, res) => {
     ROOT_DIR
   );
   lastExternalMatches = matchesByProject;
-  const { activeIp } = resolveActiveLanIp();
+  const netInfo = resolveActiveLanIp();
   res.json({
-    projects: activeProjects.map((p) => enrichProject(p, matchesByProject.get(p.id), activeIp)),
-    trashedProjects: trashedProjects.map((p) => enrichProject(p, null, activeIp)),
+    projects: activeProjects.map((p) => enrichProject(p, matchesByProject.get(p.id), netInfo)),
+    trashedProjects: trashedProjects.map((p) => enrichProject(p, null, netInfo)),
     unmatchedProcesses,
     scanRoots: store.scanRoots,
     lastScanAt: store.lastScanAt,
@@ -250,14 +261,14 @@ app.post('/api/projects/sync', async (_req, res) => {
       ROOT_DIR
     );
     lastExternalMatches = matchesByProject;
-    const { activeIp } = resolveActiveLanIp();
+    const netInfo = resolveActiveLanIp();
     if (syncReport.changed) {
       broadcast('live-refresh', { ts: Date.now(), syncReport });
     }
     res.json({
       syncReport,
-      projects: activeProjects.map((p) => enrichProject(p, matchesByProject.get(p.id), activeIp)),
-      trashedProjects: trashedProjects.map((p) => enrichProject(p, null, activeIp)),
+      projects: activeProjects.map((p) => enrichProject(p, matchesByProject.get(p.id), netInfo)),
+      trashedProjects: trashedProjects.map((p) => enrichProject(p, null, netInfo)),
       unmatchedProcesses,
       scanRoots: store.scanRoots,
       lastScanAt: store.lastScanAt,
@@ -1116,7 +1127,7 @@ async function buildLanStatus(forceLive = false) {
   lastExternalMatches = matchesByProject;
 
   const cfg = getLanConfig();
-  const { activeIp, interfaces } = resolveActiveLanIp(cfg);
+  const { activeIp, lanIp, tailscaleIp, interfaces } = resolveActiveLanIp(cfg);
   const hubRec = lanShareManager.getActiveRecord('hub');
 
   const items = projects
@@ -1136,7 +1147,8 @@ async function buildLanStatus(forceLive = false) {
         enabled: Boolean(rec),
         active: Boolean(rec),
         lanPort: rec?.lanPort || saved?.lanPort || null,
-        lanUrl: rec ? `http://${activeIp}:${rec.lanPort}` : null,
+        lanUrl: rec ? `http://${lanIp || activeIp}:${rec.lanPort}` : null,
+        tailscaleUrl: rec && tailscaleIp ? `http://${tailscaleIp}:${rec.lanPort}` : null,
         requestCount: rec?.requestCount || 0,
         lastAccessAt: rec?.lastAccessAt || null,
       };
@@ -1151,10 +1163,13 @@ async function buildLanStatus(forceLive = false) {
   return {
     interfaces,
     activeIp,
+    lanIp,
+    tailscaleIp,
     preferredIp: cfg.preferredIp,
     shareHub: Boolean(hubRec),
     hubLanPort: hubRec?.lanPort || cfg.hubLanPort || 4161,
-    hubUrl: hubRec ? `http://${activeIp}:${hubRec.lanPort}` : null,
+    hubUrl: hubRec ? `http://${lanIp || activeIp}:${hubRec.lanPort}` : null,
+    hubTailscaleUrl: hubRec && tailscaleIp ? `http://${tailscaleIp}:${hubRec.lanPort}` : null,
     hubRequestCount: hubRec?.requestCount || 0,
     activeCount: items.filter((i) => i.active).length + (hubRec ? 1 : 0),
     activePorts,

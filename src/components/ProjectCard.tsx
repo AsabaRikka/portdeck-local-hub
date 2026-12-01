@@ -511,31 +511,62 @@ export function ProjectCard({
             </div>
           )}
 
-          {/* Active LAN Share URL Row */}
-          {project.lanShare?.active && project.lanShare.lanUrl && (
-            <div className="flex items-center justify-between gap-1.5 min-w-0 pt-1 border-t border-[#EEF0F4]">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                <span className="text-[10px] font-sans font-semibold px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 shrink-0">
-                  局域网
-                </span>
-                <a
-                  href={project.lanShare.lanUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-emerald-700 hover:text-emerald-900 hover:underline truncate"
-                  title={`局域网共享地址：${project.lanShare.lanUrl}`}
-                >
-                  {project.lanShare.lanUrl.replace(/^https?:\/\//, '')}
-                </a>
-              </div>
-              <button
-                onClick={() => onCopyText(project.lanShare!.lanUrl!, '局域网共享地址')}
-                title="复制局域网共享地址"
-                className="p-1 rounded text-[#94A3B8] hover:text-[#111318] hover:bg-white shrink-0 cursor-pointer"
-              >
-                <Copy size={12} />
-              </button>
+          {/* Active LAN & Tailscale Share URL Rows */}
+          {project.lanShare?.active && (project.lanShare.lanUrl || project.lanShare.tailscaleUrl) && (
+            <div className="space-y-1.5 pt-1 border-t border-[#EEF0F4]">
+              {project.lanShare.lanUrl && (
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                    <span className="text-[10px] font-sans font-semibold px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 shrink-0">
+                      局域网
+                    </span>
+                    <a
+                      href={project.lanShare.lanUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-emerald-700 hover:text-emerald-900 hover:underline truncate"
+                      title={`局域网地址：${project.lanShare.lanUrl}`}
+                    >
+                      {project.lanShare.lanUrl.replace(/^https?:\/\//, '')}
+                    </a>
+                  </div>
+                  <button
+                    onClick={() => onCopyText(project.lanShare!.lanUrl!, '局域网地址')}
+                    title="复制局域网地址"
+                    className="p-1 rounded text-[#94A3B8] hover:text-[#111318] hover:bg-white shrink-0 cursor-pointer"
+                  >
+                    <Copy size={12} />
+                  </button>
+                </div>
+              )}
+              {project.lanShare.tailscaleUrl &&
+                project.lanShare.tailscaleUrl !== project.lanShare.lanUrl && (
+                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#1D4ED8] shrink-0" />
+                      <span className="text-[10px] font-sans font-semibold px-1.5 py-0.2 rounded bg-[#EFF4FF] border border-[#1D4ED8]/25 text-[#1D4ED8] shrink-0">
+                        Tailscale
+                      </span>
+                      <a
+                        href={project.lanShare.tailscaleUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#1D4ED8] hover:text-[#1E40AF] hover:underline truncate"
+                        title={`Tailscale 地址：${project.lanShare.tailscaleUrl}`}
+                      >
+                        {project.lanShare.tailscaleUrl.replace(/^https?:\/\//, '')}
+                      </a>
+                    </div>
+                    <button
+                      onClick={() => onCopyText(project.lanShare!.tailscaleUrl!, 'Tailscale 地址')}
+                      title="复制 Tailscale 地址"
+                      className="p-1 rounded text-[#94A3B8] hover:text-[#111318] hover:bg-white shrink-0 cursor-pointer"
+                    >
+                      <Copy size={12} />
+                    </button>
+                  </div>
+                )}
             </div>
           )}
 

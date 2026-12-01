@@ -34,6 +34,21 @@ export const api = {
       lastScanAt: string | null;
     }>(`/api/projects${refresh ? '?refresh=1' : ''}`),
 
+  syncWithDisk: () =>
+    request<{
+      syncReport: {
+        changed: boolean;
+        removed: { id: string; name: string; folderName: string; reason: string }[];
+        restored: { id: string; name: string; folderName: string }[];
+        updated: { id: string; name: string; folderName: string; fields: string[] }[];
+      };
+      projects: Project[];
+      trashedProjects: Project[];
+      unmatchedProcesses: UnmatchedProcess[];
+      scanRoots: ScanRoot[];
+      lastScanAt: string | null;
+    }>('/api/projects/sync', { method: 'POST' }),
+
   killExternalPid: (pid: number) =>
     request<{ ok: boolean }>('/api/system/kill-pid', {
       method: 'POST',

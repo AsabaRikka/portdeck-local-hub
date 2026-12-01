@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import {
+  ArrowsClockwise,
   MagnifyingGlass,
   Plus,
   Scan,
@@ -10,6 +11,8 @@ import {
 interface TopBarProps {
   searchQuery: string;
   onSearchChange: (q: string) => void;
+  onSyncDisk: () => void;
+  syncingDisk?: boolean;
   onOpenScanner: () => void;
   onOpenAddModal: () => void;
   runningCount: number;
@@ -21,6 +24,8 @@ interface TopBarProps {
 export function TopBar({
   searchQuery,
   onSearchChange,
+  onSyncDisk,
+  syncingDisk = false,
   onOpenScanner,
   onOpenAddModal,
   runningCount,
@@ -103,6 +108,16 @@ export function TopBar({
             全部停止 ({runningCount})
           </button>
         )}
+
+        <button
+          onClick={onSyncDisk}
+          disabled={syncingDisk}
+          title="同步磁盘目录变化（自动清理已删除/已清空项目，刷新已合并项目的配置与运行状态）"
+          className="h-9 px-3 rounded-xl bg-white hover:bg-[#F9FAFB] border border-[#D8DCE3] text-[#111318] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+        >
+          <ArrowsClockwise size={15} className={syncingDisk ? 'animate-spin' : ''} />
+          同步状态
+        </button>
 
         <button
           onClick={onOpenScanner}

@@ -27,6 +27,7 @@ import {
   touchLastScan,
 } from './store.js';
 import { scanAgentDirectory, inspectProjectDirectory } from './scanner.js';
+import { reconcileStoreWithDisk } from './reconciler.js';
 import { processManager } from './processManager.js';
 import { buildPortMatrix, findFreePort } from './portProbe.js';
 import { liveDetector } from './liveDetector.js';
@@ -128,10 +129,11 @@ processManager.on('log', (data) => broadcast('log', data));
 
 // Projects CRUD
 app.get('/api/projects', async (req, res) => {
+  const force = req.query.refresh === '1';
+  const syncReport = reconcileStoreWithDisk(ROOT_DIR, { force, hubPort: PORT });
   const store = readStore();
   const activeProjects = store.projects.filter((p) => !p.trashed);
   const trashedProjects = store.projects.filter((p) => Boolean(p.trashed));
-  const force = req.query.refresh === '1';
   const { matchesByProject, unmatchedProcesses } = await liveDetector.detectForProjects(
     activeProjects,
     processManager.getManagedPids(),
@@ -145,7 +147,38 @@ app.get('/api/projects', async (req, res) => {
     unmatchedProcesses,
     scanRoots: store.scanRoots,
     lastScanAt: store.lastScanAt,
+    syncReport,
   });
+});
+
+// Explicit disk reconciliation & live state sync
+app.post('/api/projects/sync', async (_req, res) => {
+  try {
+    const syncReport = reconcileStoreWithDisk(ROOT_DIR, { force: true, hubPort: PORT });
+    const store = readStore();
+    const activeProjects = store.projects.filter((p) => !p.trashed);
+    const trashedProjects = store.projects.filter((p) => Boolean(p.trashed));
+    const { matchesByProject, unmatchedProcesses } = await liveDetector.detectForProjects(
+      activeProjects,
+      processManager.getManagedPids(),
+      PORT,
+      true,
+      ROOT_DIR
+    );
+    if (syncReport.changed) {
+      broadcast('live-refresh', { ts: Date.now(), syncReport });
+    }
+    res.json({
+      syncReport,
+      projects: activeProjects.map((p) => enrichProject(p, matchesByProject.get(p.id))),
+      trashedProjects: trashedProjects.map((p) => enrichProject(p)),
+      unmatchedProcesses,
+      scanRoots: store.scanRoots,
+      lastScanAt: store.lastScanAt,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.post('/api/projects', (req, res) => {
@@ -376,6 +409,7 @@ app.delete('/api/projects/:id/logs', (req, res) => {
 // Port & Address Visualization Management API
 app.get('/api/ports', async (_req, res) => {
   try {
+    reconcileStoreWithDisk(ROOT_DIR, { force: false, hubPort: PORT });
     const projects = getProjects();
     const { matchesByProject } = await liveDetector.detectForProjects(
       projects,
@@ -808,6 +842,7 @@ app.post('/api/scan', (req, res) => {
   const { rootPath, maxDepth = 2 } = req.body || {};
   if (!rootPath) return res.status(400).json({ error: '请提供要扫描的根目录' });
   try {
+    reconcileStoreWithDisk(ROOT_DIR, { force: true, hubPort: PORT });
     const result = scanAgentDirectory(rootPath, Math.min(Math.max(Number(maxDepth) || 2, 1), 3));
     touchLastScan();
     res.json(result);
@@ -817,6 +852,7 @@ app.post('/api/scan', (req, res) => {
 });
 
 app.post('/api/scan-all', (req, res) => {
+  reconcileStoreWithDisk(ROOT_DIR, { force: true, hubPort: PORT });
   const { maxDepth = 2, rootIds } = req.body || {};
   const depth = Math.min(Math.max(Number(maxDepth) || 2, 1), 3);
   const allRoots = getScanRoots();
@@ -1019,11 +1055,12 @@ const server = app.listen(PORT, '127.0.0.1', () => {
   console.log(`Portdeck API & Preview server running at http://127.0.0.1:${PORT}`);
 });
 
-// Background watcher: detect externally started/stopped services every 6s when UI is connected
+// Background watcher: reconcile disk changes + detect externally started/stopped services every 6s when UI is connected
 let lastLiveSignature = '';
 const liveWatchTimer = setInterval(async () => {
   if (sseClients.size === 0) return;
   try {
+    const syncReport = reconcileStoreWithDisk(ROOT_DIR, { force: false, hubPort: PORT });
     const projects = getProjects();
     const { matchesByProject, unmatchedProcesses } = await liveDetector.detectForProjects(
       projects,
@@ -1037,11 +1074,12 @@ const liveWatchTimer = setInterval(async () => {
       sigParts.push(`${pid}:${m.frontend?.pid || ''}:${m.frontend?.detectedPort || ''}:${m.backend?.pid || ''}:${m.backend?.detectedPort || ''}`);
     }
     sigParts.sort();
+    sigParts.push(`c:${projects.length}`);
     sigParts.push(`u:${unmatchedProcesses.map((u) => `${u.pid}:${u.ports.join(',')}`).sort().join('|')}`);
     const sig = sigParts.join(';');
-    if (sig !== lastLiveSignature) {
+    if (syncReport.changed || sig !== lastLiveSignature) {
       lastLiveSignature = sig;
-      broadcast('live-refresh', { ts: Date.now() });
+      broadcast('live-refresh', { ts: Date.now(), syncReport });
     }
   } catch {}
 }, 6000);

@@ -204,6 +204,7 @@ export default function App() {
           setTrashedProjects(data.trashedProjects || []);
           setUnmatchedProcesses(data.unmatchedProcesses || []);
           loadPortMatrix();
+          loadGitOverview();
         })
         .catch(() => {});
     };
@@ -344,6 +345,34 @@ export default function App() {
       notify(err.message || '重启失败', 'error');
     } finally {
       setBusyTarget(null);
+    }
+  }
+
+  async function handleSyncDisk() {
+    setRefreshingLive(true);
+    try {
+      const data = await api.syncWithDisk();
+      setProjects(data.projects);
+      setTrashedProjects(data.trashedProjects || []);
+      setUnmatchedProcesses(data.unmatchedProcesses || []);
+      setScanRoots(data.scanRoots || []);
+      setLastScanAt(data.lastScanAt || null);
+      loadPortMatrix();
+      loadGitOverview();
+      const { removed, restored, updated } = data.syncReport;
+      const parts: string[] = [];
+      if (removed.length > 0) parts.push(`清理 ${removed.length} 个已删除/已合并失效项`);
+      if (restored.length > 0) parts.push(`恢复 ${restored.length} 个重构/合并项目`);
+      if (updated.length > 0) parts.push(`更新 ${updated.length} 个项目配置`);
+      if (parts.length > 0) {
+        notify(`磁盘同步完成：${parts.join('，')}`, 'success');
+      } else {
+        notify('磁盘与运行状态已是最新', 'info');
+      }
+    } catch (err: any) {
+      notify(err.message || '同步状态失败', 'error');
+    } finally {
+      setRefreshingLive(false);
     }
   }
 
@@ -499,6 +528,8 @@ export default function App() {
               setActiveView('all');
             }
           }}
+          onSyncDisk={handleSyncDisk}
+          syncingDisk={refreshingLive}
           onOpenScanner={() => setActiveView('scanner')}
           onOpenAddModal={() => setShowAddModal(true)}
           runningCount={runningProjects.length}

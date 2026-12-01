@@ -977,15 +977,10 @@ app.post('/api/system/open-folder', (req, res) => {
   }
   const resolved = path.resolve(targetPath);
   if (process.platform === 'win32') {
-    // Use PowerShell Start-Process (ShellExecute) with path passed via env to safely handle spaces, dots, and Chinese chars
+    // Use PowerShell Invoke-Item -LiteralPath via env var (zero quoting issues for spaces/dots/Chinese)
     execFile(
       'powershell',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        'Start-Process -FilePath "explorer.exe" -ArgumentList (\'"\' + $env:PORTDECK_OPEN_PATH + \'"\')',
-      ],
+      ['-NoProfile', '-NonInteractive', '-Command', 'Invoke-Item -LiteralPath $env:PORTDECK_OPEN_PATH'],
       {
         windowsHide: true,
         timeout: 8000,
@@ -993,15 +988,16 @@ app.post('/api/system/open-folder', (req, res) => {
       },
       (err) => {
         if (err) {
-          // Fallback to cmd start
-          spawn('cmd.exe', ['/c', 'start', '', resolved], {
+          spawn('explorer.exe', [resolved], {
             detached: true,
             stdio: 'ignore',
-            windowsHide: true,
+            windowsHide: false,
           }).unref();
         }
+        res.json({ ok: true, path: resolved });
       }
     );
+    return;
   }
   res.json({ ok: true, path: resolved });
 });

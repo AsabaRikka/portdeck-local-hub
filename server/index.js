@@ -1013,3 +1013,9 @@ async function shutdown() {
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+process.on('uncaughtException', (err) => {
+  console.error('[Portdeck] Uncaught exception:', err?.stack || err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[Portdeck] Unhandled rejection:', reason);
+});

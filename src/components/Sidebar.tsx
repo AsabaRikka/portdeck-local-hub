@@ -40,6 +40,7 @@ const CATEGORY_META: { id: ProjectCategory; label: string; icon: typeof Stack }[
   { id: 'fullstack', label: '全栈应用', icon: Stack },
   { id: 'frontend', label: '前端工程', icon: Browsers },
   { id: 'python-web', label: 'Python 服务', icon: HardDrives },
+  { id: 'tool', label: '其他 / 工具服务', icon: TerminalWindow },
   { id: 'static', label: '静态页面', icon: AppWindow },
 ];
 

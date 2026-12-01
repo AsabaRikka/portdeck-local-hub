@@ -14,11 +14,19 @@ function probeHttpTitle(port, timeoutMs = 450) {
 
   return new Promise((resolve) => {
     let settled = false;
+    const hardTimer = setTimeout(() => finish(''), timeoutMs * 2 + 300);
     const finish = (title) => {
       if (settled) return;
       settled = true;
+      clearTimeout(hardTimer);
       titleCache.set(port, { ts: Date.now(), title });
       resolve(title);
+    };
+
+    const parseTitleFromChunks = (chunks) => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      const m = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      return m ? m[1].replace(/\s+/g, ' ').trim() : '';
     };
 
     const tryHost = (host, onFail) => {
@@ -36,7 +44,7 @@ function probeHttpTitle(port, timeoutMs = 450) {
             res.resume();
             return finish('');
           }
-          if (ct && !/html|text/i.test(ct)) {
+          if (ct && (!/html|text/i.test(ct) || /event-stream/i.test(ct))) {
             res.resume();
             return finish('');
           }
@@ -44,13 +52,19 @@ function probeHttpTitle(port, timeoutMs = 450) {
           let total = 0;
           res.on('data', (chunk) => {
             total += chunk.length;
-            if (total <= 32768) chunks.push(chunk);
-            else res.destroy();
+            if (total <= 32768) {
+              chunks.push(chunk);
+            } else {
+              const found = parseTitleFromChunks(chunks);
+              res.destroy();
+              finish(found);
+            }
           });
           res.on('end', () => {
-            const body = Buffer.concat(chunks).toString('utf8');
-            const m = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-            finish(m ? m[1].replace(/\s+/g, ' ').trim() : '');
+            finish(parseTitleFromChunks(chunks));
+          });
+          res.on('close', () => {
+            finish(parseTitleFromChunks(chunks));
           });
           res.on('error', () => finish(''));
         }

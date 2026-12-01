@@ -166,8 +166,19 @@ class ProcessManager extends EventEmitter {
         : path.resolve(project.path, subCwd)
       : project.path;
 
-    // Respect user-reassigned port when spawning Vite or CLI servers with --port
     let finalCommand = command.trim();
+
+    // Auto-use local .venv / venv Python when running `python ...` inside a project
+    if (/^python(?:3)?\s+/i.test(finalCommand)) {
+      const venvPy = [
+        path.join(cwd, '.venv', 'Scripts', 'python.exe'),
+        path.join(cwd, 'venv', 'Scripts', 'python.exe'),
+      ].find((p) => fs.existsSync(p));
+      if (venvPy) {
+        finalCommand = finalCommand.replace(/^python(?:3)?\s+/i, `"${venvPy}" `);
+      }
+    }
+
     if (fallbackPort && finalCommand) {
       if (target === 'frontend' && !/--port\b/i.test(finalCommand)) {
         if (/^npm\s+run\s+/i.test(finalCommand)) {
@@ -200,15 +211,28 @@ class ProcessManager extends EventEmitter {
 
     this.appendLog(project.id, target, 'system', `▶ 启动命令: ${command} (目录: ${cwd})`);
 
+    // Prepend local virtualenv Scripts to PATH if available
+    const extraPaths = [
+      path.join(cwd, '.venv', 'Scripts'),
+      path.join(cwd, 'venv', 'Scripts'),
+      path.join(cwd, 'node_modules', '.bin'),
+    ].filter((p) => fs.existsSync(p));
+    const mergedPath = extraPaths.length
+      ? `${extraPaths.join(path.delimiter)}${path.delimiter}${process.env.PATH || ''}`
+      : process.env.PATH;
+
     const child = spawn(command, {
       cwd,
       shell: true,
       windowsHide: true,
       env: {
         ...process.env,
+        PATH: mergedPath,
         ...(fallbackPort ? { PORT: String(fallbackPort) } : {}),
         FORCE_COLOR: '0',
         PYTHONUNBUFFERED: '1',
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUTF8: '1',
       },
     });
 

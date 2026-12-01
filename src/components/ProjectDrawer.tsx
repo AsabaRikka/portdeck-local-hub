@@ -12,6 +12,7 @@ import {
   FolderOpen,
   GitBranch,
   HardDrives,
+  MagicWand,
   PaintBrush,
   Play,
   Plus,
@@ -438,7 +439,12 @@ export function ProjectDrawer({
               <section className="pt-4 border-t border-[#EEF0F4] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => api.openFolder(project.path)}
+                    onClick={() =>
+                      api
+                        .openFolder(project.path)
+                        .then(() => onNotify('已在资源管理器中打开本地文件夹', 'info'))
+                        .catch((err) => onNotify(err.message || '打开目录失败', 'error'))
+                    }
                     className="h-9 px-3 rounded-xl bg-white hover:bg-[#F4F5F7] border border-[#D8DCE3] text-[#111318] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <FolderOpen size={15} />
@@ -854,7 +860,41 @@ export function ProjectDrawer({
                 </div>
               </div>
 
-              <div className="flex justify-end pt-2">
+              <div className="flex items-center justify-between pt-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await api.inspectFolder(project.path);
+                      if (res.detected && res.project) {
+                        const d = res.project;
+                        setForm((prev) => ({
+                          ...prev,
+                          category: d.category || prev.category,
+                          stackText: (d.stack || []).join(', ') || prev.stackText,
+                          frontendType: d.frontend?.type || prev.frontendType,
+                          frontendEntry: d.frontend?.entryFile || '',
+                          frontendCommand: d.frontend?.command || '',
+                          frontendPort: d.frontend?.port ? String(d.frontend.port) : '',
+                          frontendUrl: d.frontend?.url || '',
+                          backendEnabled: Boolean(d.backend?.enabled),
+                          backendCommand: d.backend?.command || '',
+                          backendPort: d.backend?.port ? String(d.backend.port) : '',
+                          combinedCommand: d.combinedCommand || '',
+                        }));
+                        onNotify(`已重新识别：${d.detectedReason}，点击右侧「保存配置」生效`, 'success');
+                      } else {
+                        onNotify('未检测到新的启动配置', 'info');
+                      }
+                    } catch (err: any) {
+                      onNotify(err.message || '重新识别失败', 'error');
+                    }
+                  }}
+                  className="h-10 px-4 rounded-xl bg-[#EFF4FF] hover:bg-[#DBEAFE] text-[#1D4ED8] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <MagicWand size={15} weight="bold" />
+                  重新自动识别命令
+                </button>
                 <button
                   type="submit"
                   disabled={savingConfig}

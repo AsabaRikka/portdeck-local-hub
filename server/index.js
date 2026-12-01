@@ -896,12 +896,37 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
 app.post('/api/system/open-folder', (req, res) => {
   const targetPath = req.body?.path;
   if (!targetPath || !fs.existsSync(targetPath)) {
-    return res.status(400).json({ error: '路径不存在' });
+    return res.status(400).json({ error: `路径不存在: ${targetPath || '(空)'}` });
   }
+  const resolved = path.resolve(targetPath);
   if (process.platform === 'win32') {
-    spawn('explorer.exe', [path.resolve(targetPath)], { detached: true, stdio: 'ignore' }).unref();
+    // Use PowerShell Start-Process (ShellExecute) with path passed via env to safely handle spaces, dots, and Chinese chars
+    execFile(
+      'powershell',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Start-Process -FilePath "explorer.exe" -ArgumentList (\'"\' + $env:PORTDECK_OPEN_PATH + \'"\')',
+      ],
+      {
+        windowsHide: true,
+        timeout: 8000,
+        env: { ...process.env, PORTDECK_OPEN_PATH: resolved },
+      },
+      (err) => {
+        if (err) {
+          // Fallback to cmd start
+          spawn('cmd.exe', ['/c', 'start', '', resolved], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+          }).unref();
+        }
+      }
+    );
   }
-  res.json({ ok: true });
+  res.json({ ok: true, path: resolved });
 });
 
 app.post('/api/system/open-editor', (req, res) => {

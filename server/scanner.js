@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ROOT_DIR, normalizePath, getProjects } from './store.js';
+import { normalizePath, getProjects } from './store.js';
 
 const IGNORE_DIRS = new Set([
   'node_modules',
@@ -20,9 +20,14 @@ const IGNORE_DIRS = new Set([
   '.claude',
   '.codex',
   '.agent',
+  '.agents',
   '.github',
   '.harness',
   '.hypit',
+  '.playwright-cli',
+  '.pytest_cache',
+  '.runtime',
+  '.tmp',
   'assets',
   'images',
   'temp_frames',
@@ -40,6 +45,13 @@ const IGNORE_DIRS = new Set([
   'cache',
   'scratch',
   'work',
+  'tests',
+  'test',
+  'test_results',
+  'test-results',
+  'docs',
+  'release',
+  'releases',
 ]);
 
 const FRONTEND_DEPS = [
@@ -71,11 +83,23 @@ const BACKEND_NODE_DEPS = [
 
 function safeReadText(filePath, maxBytes = 64 * 1024) {
   try {
+    const stat = fs.statSync(filePath);
     const fd = fs.openSync(filePath, 'r');
-    const buf = Buffer.alloc(maxBytes);
-    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+    if (stat.size <= maxBytes) {
+      const buf = Buffer.alloc(stat.size);
+      const bytesRead = fs.readSync(fd, buf, 0, stat.size, 0);
+      fs.closeSync(fd);
+      return buf.subarray(0, bytesRead).toString('utf8');
+    }
+    // Read head + tail so bottom `if __name__ == '__main__'` / port defaults are always captured
+    const headSize = Math.floor(maxBytes * 0.65);
+    const tailSize = maxBytes - headSize;
+    const headBuf = Buffer.alloc(headSize);
+    const tailBuf = Buffer.alloc(tailSize);
+    const hRead = fs.readSync(fd, headBuf, 0, headSize, 0);
+    const tRead = fs.readSync(fd, tailBuf, 0, tailSize, Math.max(0, stat.size - tailSize));
     fs.closeSync(fd);
-    return buf.subarray(0, bytesRead).toString('utf8');
+    return `${headBuf.subarray(0, hRead).toString('utf8')}\n${tailBuf.subarray(0, tRead).toString('utf8')}`;
   } catch {
     return '';
   }
@@ -105,9 +129,17 @@ function extractReadmeInfo(dirPath) {
     let title = '';
     let desc = '';
     for (const line of lines) {
-      if (!line || line.startsWith('![') || line.startsWith('[![') || line.startsWith('<')) continue;
-      if (!title && line.startsWith('#')) {
-        title = line.replace(/^#+\s*/, '').replace(/[`*_]/g, '').trim();
+      if (!line || line.startsWith('![') || line.startsWith('[![')) continue;
+      if (!title && /^<h1[^>]*>([^<]+)<\/h1>/i.test(line)) {
+        title = line.replace(/<[^>]+>/g, '').trim();
+        continue;
+      }
+      if (line.startsWith('<')) continue;
+      if (!title && /^#\s+/.test(line)) {
+        const candidate = line.replace(/^#\s+/, '').replace(/[`*_]/g, '').trim();
+        if (candidate && !/^(?:\d+\.|📑|快速导航|目录|table of contents)/i.test(candidate)) {
+          title = candidate;
+        }
         continue;
       }
       if (title && !desc && !line.startsWith('#') && !line.startsWith('```') && !line.startsWith('---')) {
@@ -127,11 +159,13 @@ function extractReadmeInfo(dirPath) {
 function detectPortFromCode(text) {
   if (!text) return null;
   const patterns = [
+    /--port['"][^)\r\n]{0,80}default\s*=\s*(\d{4,5})/i,
     /port\s*[:=]\s*(?:Number\()?(?:(?:process\.env\.[A-Z0-9_]+\s*(?:\|\||\?\?)\s*)+)?['"]?(\d{4,5})['"]?/i,
     /\.listen\(\s*(\d{4,5})/i,
     /localhost:(\d{4,5})/i,
     /127\.0\.0\.1:(\d{4,5})/i,
     /--port[=\s]+(\d{4,5})/i,
+    /PORT=(\d{4,5})/i,
     /port\s*=\s*['"]?(\d{4,5})['"]?/i,
   ];
   for (const re of patterns) {
@@ -184,9 +218,30 @@ function detectGitInfo(dirPath) {
   }
 }
 
-function detectNodeStack(pkg) {
+function detectPkgManager(dirPath, pkg) {
+  if (fs.existsSync(path.join(dirPath, 'bun.lock')) || fs.existsSync(path.join(dirPath, 'bun.lockb')) || /^bun@/i.test(pkg?.packageManager || '')) {
+    return 'bun';
+  }
+  if (fs.existsSync(path.join(dirPath, 'pnpm-lock.yaml')) || /^pnpm@/i.test(pkg?.packageManager || '')) {
+    return 'pnpm';
+  }
+  if (fs.existsSync(path.join(dirPath, 'yarn.lock'))) {
+    return 'yarn';
+  }
+  return 'npm';
+}
+
+function runScriptCmd(pm, scriptName) {
+  if (pm === 'bun') return `bun run ${scriptName}`;
+  if (pm === 'pnpm') return `pnpm run ${scriptName}`;
+  if (pm === 'yarn') return `yarn ${scriptName}`;
+  return scriptName === 'start' ? 'npm start' : `npm run ${scriptName}`;
+}
+
+function detectNodeStack(pkg, pm = 'npm') {
   const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
   const stack = [];
+  if (pm === 'bun') stack.push('Bun');
   const check = (dep, label) => {
     if (allDeps[dep] && !stack.includes(label)) stack.push(label);
   };
@@ -210,7 +265,7 @@ function detectNodeStack(pkg) {
 }
 
 function looksLikePythonWebFile(filePath) {
-  const text = safeReadText(filePath, 24 * 1024);
+  const text = safeReadText(filePath, 32 * 1024);
   if (!text) return { isWeb: false, stack: [], port: null };
   const stack = ['Python'];
   let isWeb = false;
@@ -239,27 +294,227 @@ function looksLikePythonWebFile(filePath) {
   return { isWeb, stack, port };
 }
 
+/**
+ * Inspect .bat / .cmd launcher scripts in a directory, strictly prioritizing real
+ * start/run scripts and ignoring reload/restart/stop/build/setup utilities and `python -c`.
+ */
 function findBatHints(dirPath, files) {
-  const batFiles = files.filter((f) => /\.bat$/i.test(f) && /(start|run|launch|dev|http|hub|web)/i.test(f));
-  for (const bat of batFiles) {
+  const EXCLUDE_RE = /(reload|restart|stop|status|setup|build|install|clean|test|check|login|重启|停止|检查|打开Blender|打开团结|打开动画|打开场景)/i;
+  const INCLUDE_RE = /(start|run|launch|dev|http|hub|web|启动)/i;
+
+  const candidates = files
+    .filter((f) => /\.(?:bat|cmd)$/i.test(f) && INCLUDE_RE.test(f) && !EXCLUDE_RE.test(f))
+    .sort((a, b) => {
+      const score = (name) => {
+        const l = name.toLowerCase();
+        if (/^(start|run)\.(bat|cmd)$/.test(l)) return 0;
+        if (/^(start|run|launch)[_-]/.test(l)) return 1;
+        if (/web/.test(l)) return 2;
+        return 3;
+      };
+      return score(a) - score(b);
+    });
+
+  for (const bat of candidates) {
     const content = safeReadText(path.join(dirPath, bat), 4096);
     const port = detectPortFromCode(content);
-    const pyMatch = content.match(/python[3]?[ \t]+((?:-m[ \t]+)?[\w./-]+(?:\.py)?(?:[ \t]+[^\r\n&|]+)?)/i);
-    const uvMatch = content.match(/uv[ \t]+run[ \t]+([^\r\n&|]+)/i);
-    const nodeMatch = content.match(/node[ \t]+([\w./-]+\.(?:js|mjs))/i);
-    const npmMatch = content.match(/npm[ \t]+run[ \t]+([\w:-]+)/i);
+
+    // Parse lines ignoring `python -c ...` inline helper prints
+    const lines = content.split(/\r?\n/).map((l) => l.trim());
+    let pyCmd = '';
+    let nodeCmd = '';
+    let npmCmd = '';
+    let delegatesToScript = false;
+
+    for (const line of lines) {
+      if (!line || /^(@?echo|rem|::|title|chcp|set|cd|if|goto|:|pause|exit|where)/i.test(line)) continue;
+      if (/^python[3]?[ \t]+(-c|--version|-V)\b/i.test(line)) continue;
+
+      if (!pyCmd) {
+        const pyMatch = line.match(/^(?:py[ \t]+-3|python[3]?)[ \t]+((?:-u[ \t]+|-X[ \t]+utf8[ \t]+)?(?:-m[ \t]+)?[\w./-]+\.py(?:[ \t]+[^&|>]+)?|(?:-u[ \t]+|-X[ \t]+utf8[ \t]+)?-m[ \t]+[\w.]+(?:[ \t]+[^&|>]+)?)/i);
+        if (pyMatch) {
+          pyCmd = `python ${pyMatch[1].trim()}`;
+          continue;
+        }
+        const uvMatch = line.match(/^uv[ \t]+run[ \t]+([^&|>]+)/i);
+        if (uvMatch) {
+          pyCmd = `uv run ${uvMatch[1].trim()}`;
+          continue;
+        }
+      }
+      if (!nodeCmd) {
+        const nodeMatch = line.match(/^node[ \t]+([\w./-]+\.(?:js|mjs|cjs))/i);
+        if (nodeMatch) {
+          nodeCmd = `node ${nodeMatch[1].trim()}`;
+          continue;
+        }
+      }
+      if (!npmCmd) {
+        const npmMatch = line.match(/^(npm|pnpm|bun)[ \t]+run[ \t]+([\w:-]+)/i);
+        if (npmMatch) {
+          npmCmd = `${npmMatch[1]} run ${npmMatch[2]}`;
+          continue;
+        }
+      }
+      if (/(powershell|call[ \t]+|%\w+%.*web|\.ps1|\.cmd|\.bat)/i.test(line)) {
+        delegatesToScript = true;
+      }
+    }
+
+    const isDesktopGui = /(?:^|[_-])gui\.py\b/i.test(pyCmd) || /tkinter|pyqt|pyside|桌面图形界面|图形界面启动器/i.test(content);
+    const hasWebIndicator =
+      !isDesktopGui &&
+      Boolean(
+        port ||
+          /(?:localhost|127\.0\.0\.1|http\.server|uvicorn|fastapi|flask|gradio|streamlit|canvas|workbench|工作台|\bhub\b|studio|\bweb\b)/i.test(
+            `${bat} ${content}`
+          )
+      );
+
     return {
       batFile: bat,
       port,
-      pyCmd: pyMatch ? `python ${pyMatch[1].trim()}` : uvMatch ? `uv run ${uvMatch[1].trim()}` : '',
-      nodeCmd: nodeMatch ? `node ${nodeMatch[1].trim()}` : '',
-      npmCmd: npmMatch ? `npm run ${npmMatch[1].trim()}` : '',
+      pyCmd,
+      nodeCmd,
+      npmCmd,
+      fallbackCmd: delegatesToScript ? `cmd /c "${bat}"` : '',
+      isWebLauncher: hasWebIndicator,
     };
   }
   return null;
 }
 
-export function inspectProjectDirectory(dirPath, relativeLabel = '') {
+function isPureNodeServerFile(filePath) {
+  const code = safeReadText(filePath, 64 * 1024);
+  if (!code) return { isServer: false, port: null };
+  const isBrowserScript =
+    /document\.(getElementById|querySelector|createElement)|window\.addEventListener/.test(code) &&
+    !/require\(|createServer|express\(|from\s+['"]node:/.test(code);
+  const isServer =
+    !isBrowserScript &&
+    /(createServer|express\(|fastify\(|require\(['"](?:node:)?http['"]|from\s+['"]node:(?:http|https)['"]|\.(?:listen)\(\s*(?:\d|port|PORT))/.test(
+      code
+    );
+  return { isServer, port: isServer ? detectPortFromCode(code) : null };
+}
+
+/**
+ * Pattern 0A: Split-folder Fullstack project (e.g. `frontend/` + `backend/`, or `client/` + `server/`)
+ * Merged into ONE unified `fullstack` project instead of creating duplicate FE/BE cards.
+ */
+function detectSplitFolderFullstack(resolved, dirs, files, relativeLabel, readme, git, batHint, mtime) {
+  const feDirName = ['frontend', 'client', 'web', 'ui'].find((d) => dirs.includes(d));
+  const beDirName = ['backend', 'server', 'api'].find((d) => dirs.includes(d));
+  if (!feDirName || !beDirName) return null;
+
+  const feAbs = path.join(resolved, feDirName);
+  const beAbs = path.join(resolved, beDirName);
+
+  const feInfo = inspectProjectDirectory(feAbs, `${relativeLabel}/${feDirName}`, true);
+  const beInfo = inspectProjectDirectory(beAbs, `${relativeLabel}/${beDirName}`, true);
+  if (!feInfo && !beInfo) return null;
+
+  const folderName = path.basename(resolved);
+  const stack = Array.from(new Set([...(feInfo?.stack || []), ...(beInfo?.stack || [])]));
+  const feHtmlTitle = feInfo?.name && feInfo.name !== feDirName ? feInfo.name : '';
+  const displayName = readme.title || feHtmlTitle || folderName;
+
+  const fePort = feInfo?.frontend?.port || batHint?.port || null;
+  const bePort = beInfo?.backend?.port || batHint?.port || null;
+
+  return {
+    name: displayName,
+    folderName: relativeLabel || folderName,
+    path: resolved,
+    description: readme.desc || feInfo?.description || beInfo?.description || `前后端分离全栈项目 (${feDirName} + ${beDirName})`,
+    category: 'fullstack',
+    stack: stack.length ? stack : ['Full-Stack'],
+    tags: ['全栈', ...stack.slice(0, 2)],
+    version: feInfo?.version || beInfo?.version || '1.0.0',
+    gitCommit: git?.gitCommit || '',
+    frontend: {
+      type: feInfo?.frontend?.command ? 'dev-server' : bePort ? 'integrated' : feInfo?.frontend?.type || 'dev-server',
+      entryFile: feInfo?.frontend?.entryFile ? `${feDirName}/${feInfo.frontend.entryFile}` : '',
+      command: feInfo?.frontend?.command || '',
+      cwd: feInfo?.frontend?.command ? feDirName : '',
+      port: fePort || bePort,
+      url: bePort && !feInfo?.frontend?.command ? `http://127.0.0.1:${bePort}` : '',
+    },
+    backend: {
+      enabled: true,
+      command: beInfo?.backend?.command || batHint?.pyCmd || batHint?.nodeCmd || batHint?.fallbackCmd || '',
+      cwd: beInfo?.backend?.command ? beDirName : '',
+      port: bePort,
+      healthUrl: bePort ? `http://127.0.0.1:${bePort}` : '',
+    },
+    combinedCommand: batHint?.fallbackCmd || batHint?.npmCmd || '',
+    detectedReason: `全栈目录 (${feDirName}/ + ${beDirName}/)`,
+    mtime,
+  };
+}
+
+/**
+ * Pattern 0B: Python Package Web App (e.g. `project 31`: `montage/__init__.py` + `montage/web.py` + `web/index.html`)
+ * Must be launched from root via `python -m montage.web`, NOT `python web.py` inside `montage/`.
+ */
+function detectPythonPackageWebApp(resolved, dirs, files, relativeLabel, readme, git, batHint, mtime) {
+  const webSubDir = ['web', 'static', 'frontend', 'templates'].find(
+    (d) => dirs.includes(d) && fs.existsSync(path.join(resolved, d, 'index.html'))
+  );
+
+  for (const d of dirs) {
+    if (IGNORE_DIRS.has(d) || d.startsWith('.')) continue;
+    const pkgDir = path.join(resolved, d);
+    if (!fs.existsSync(path.join(pkgDir, '__init__.py'))) continue;
+
+    for (const modName of ['web.py', 'server.py', 'app.py']) {
+      const modPath = path.join(pkgDir, modName);
+      if (!fs.existsSync(modPath)) continue;
+      const info = looksLikePythonWebFile(modPath);
+      if (info.isWeb) {
+        const modBase = modName.replace(/\.py$/, '');
+        const moduleCmd = `python -m ${d}.${modBase}`;
+        const port = info.port || batHint?.port || null;
+        const htmlRel = webSubDir ? `${webSubDir}/index.html` : '';
+        const htmlTitle = htmlRel ? extractHtmlTitle(path.join(resolved, htmlRel)) : '';
+        const folderName = path.basename(resolved);
+
+        return {
+          name: htmlTitle || readme.title || `${d} (${folderName})`,
+          folderName: relativeLabel || folderName,
+          path: resolved,
+          description: readme.desc || `Python 模块化 Web 应用 (${d}.${modBase})`,
+          category: webSubDir ? 'fullstack' : 'python-web',
+          stack: [...info.stack, ...(webSubDir ? ['HTML'] : [])],
+          tags: ['Python', '全栈'],
+          version: '1.0.0',
+          gitCommit: git?.gitCommit || '',
+          frontend: {
+            type: 'integrated',
+            entryFile: htmlRel,
+            command: '',
+            cwd: '',
+            port,
+            url: port ? `http://127.0.0.1:${port}` : '',
+          },
+          backend: {
+            enabled: true,
+            command: batHint?.pyCmd || moduleCmd,
+            cwd: '',
+            port,
+            healthUrl: port ? `http://127.0.0.1:${port}` : '',
+          },
+          combinedCommand: batHint?.fallbackCmd || '',
+          detectedReason: `Python 包入口 ${d}.${modBase}`,
+          mtime,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export function inspectProjectDirectory(dirPath, relativeLabel = '', isInternalSubcheck = false) {
   const resolved = path.resolve(dirPath);
 
   let entries;
@@ -275,20 +530,29 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '') {
 
   const folderName = path.basename(resolved);
   const stat = fs.statSync(resolved);
+  const mtime = stat.mtime.toISOString();
   const readme = extractReadmeInfo(resolved);
   const git = detectGitInfo(resolved);
   const batHint = findBatHints(resolved, files);
 
   const htmlFiles = files.filter((f) => /\.html?$/i.test(f));
   const hasIndexHtml = files.includes('index.html');
+  const publicIndexHtml = fs.existsSync(path.join(resolved, 'public', 'index.html'))
+    ? 'public/index.html'
+    : fs.existsSync(path.join(resolved, 'web', 'index.html'))
+    ? 'web/index.html'
+    : fs.existsSync(path.join(resolved, 'static', 'index.html'))
+    ? 'static/index.html'
+    : '';
   const staticEntryHtml = hasIndexHtml
     ? 'index.html'
     : htmlFiles.find((f) => /(dashboard|app|main|viewer|preview)/i.test(f)) || htmlFiles[0] || '';
 
-  // 1. Check package.json (Node / Vite / React / Next / Express Full-Stack)
+  // 1. Check package.json (Node / Bun / Vite / React / Next / Express / Monorepo Full-Stack / Pure Node Server)
   if (files.includes('package.json')) {
     const pkg = safeReadJson(path.join(resolved, 'package.json'));
     if (pkg) {
+      const pm = detectPkgManager(resolved, pkg);
       const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
       const scripts = pkg.scripts || {};
       const hasFrontendDep = FRONTEND_DEPS.some((d) => Boolean(allDeps[d]));
@@ -296,16 +560,28 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '') {
       const hasViteConfig = files.some((f) => /^vite\.config\./i.test(f));
       const hasNextConfig = files.some((f) => /^next\.config\./i.test(f));
       const hasServerDir = dirs.includes('server') || dirs.includes('backend') || dirs.includes('api');
-      const hasWebSignal = hasFrontendDep || hasBackendDep || hasViteConfig || hasNextConfig || hasIndexHtml;
+      const hasWorkspacesWeb =
+        Boolean(pkg.workspaces) &&
+        Boolean(scripts['dev:web'] || scripts['dev:server'] || (scripts.dev && /web|server|frontend|client/i.test(scripts.dev)));
+      const rootNodeServer = ['server.js', 'server.mjs', 'app.js'].find((f) => files.includes(f));
+      const rootNodeServerInfo = rootNodeServer ? isPureNodeServerFile(path.join(resolved, rootNodeServer)) : { isServer: false, port: null };
+      const hasWebSignal =
+        hasFrontendDep ||
+        hasBackendDep ||
+        hasViteConfig ||
+        hasNextConfig ||
+        hasIndexHtml ||
+        hasWorkspacesWeb ||
+        rootNodeServerInfo.isServer ||
+        (Boolean(publicIndexHtml) && Boolean(scripts.start || scripts.dev));
 
-      // Skip non-web packages (e.g. pure CLI repos without frontend/backend web signals)
-      if (hasWebSignal && (scripts.dev || scripts.start || scripts.preview || hasIndexHtml || hasBackendDep)) {
-        const stack = detectNodeStack(pkg);
+      if (hasWebSignal && (scripts.dev || scripts.start || scripts.preview || hasIndexHtml || hasBackendDep || rootNodeServerInfo.isServer)) {
+        const stack = detectNodeStack(pkg, pm);
         const viteInfo = detectViteConfigPort(resolved);
         const vitePort = typeof viteInfo === 'number' ? viteInfo : viteInfo?.vitePort || null;
         const proxyPort = typeof viteInfo === 'object' && viteInfo ? viteInfo.proxyTargetPort : null;
 
-        let serverPort = proxyPort || null;
+        let serverPort = proxyPort || rootNodeServerInfo.port || batHint?.port || null;
         for (const candidate of [
           'server/index.js',
           'server/index.mjs',
@@ -335,17 +611,22 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '') {
             scripts.api ||
             scripts.backend
         );
-        const hasSeparateClientScript = Boolean(
-          scripts['dev:client'] || scripts.client || scripts['dev:web'] || scripts.frontend
-        );
-        const devIsConcurrently = typeof scripts.dev === 'string' && /concurrently/i.test(scripts.dev);
+        const devIsCombined =
+          (typeof scripts.dev === 'string' && /concurrently|--filter.*--filter/i.test(scripts.dev)) ||
+          hasWorkspacesWeb;
 
         let category = 'frontend';
         let combinedCommand = '';
         let frontend = {
           type: 'dev-server',
-          entryFile: hasIndexHtml ? 'index.html' : '',
-          command: scripts.dev ? 'npm run dev' : scripts.preview ? 'npm run preview' : scripts.start ? 'npm start' : '',
+          entryFile: hasIndexHtml ? 'index.html' : publicIndexHtml,
+          command: scripts.dev
+            ? runScriptCmd(pm, 'dev')
+            : scripts.preview
+            ? runScriptCmd(pm, 'preview')
+            : scripts.start
+            ? runScriptCmd(pm, 'start')
+            : '',
           cwd: '',
           port: vitePort || (hasNextConfig ? 3000 : hasViteConfig || allDeps.vite ? 5173 : null),
           url: '',
@@ -358,10 +639,10 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '') {
           healthUrl: '',
         };
 
-        if (hasSeparateServerScript || hasBackendDep || hasServerDir || devIsConcurrently) {
+        if (hasSeparateServerScript || hasBackendDep || hasServerDir || devIsCombined || rootNodeServerInfo.isServer) {
           category = 'fullstack';
-          if (devIsConcurrently) {
-            combinedCommand = 'npm run dev';
+          if (devIsCombined && scripts.dev) {
+            combinedCommand = runScriptCmd(pm, 'dev');
           }
           const serverScriptName = scripts['dev:server']
             ? 'dev:server'
@@ -388,28 +669,41 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '') {
             ? 'dev:web'
             : scripts.frontend
             ? 'frontend'
-            : !devIsConcurrently && scripts.dev
+            : !devIsCombined && !rootNodeServerInfo.isServer && scripts.dev
             ? 'dev'
             : '';
 
-          backend.enabled = Boolean(serverScriptName || hasBackendDep);
+          backend.enabled = Boolean(serverScriptName || hasBackendDep || rootNodeServerInfo.isServer);
           backend.command = serverScriptName
-            ? `npm run ${serverScriptName}`
+            ? runScriptCmd(pm, serverScriptName)
+            : rootNodeServer
+            ? `node ${rootNodeServer}`
             : fs.existsSync(path.join(resolved, 'server/index.mjs'))
             ? 'node server/index.mjs'
             : fs.existsSync(path.join(resolved, 'server/index.js'))
             ? 'node server/index.js'
-            : fs.existsSync(path.join(resolved, 'server.js'))
-            ? 'node server.js'
             : '';
-          frontend.command = clientScriptName ? `npm run ${clientScriptName}` : combinedCommand || frontend.command;
-          if (!hasFrontendDep && !hasIndexHtml && hasBackendDep) {
+
+          if (
+            (!hasFrontendDep || (!scripts.dev && !clientScriptName)) &&
+            !hasViteConfig &&
+            !hasNextConfig &&
+            !hasWorkspacesWeb &&
+            (rootNodeServerInfo.isServer || hasBackendDep)
+          ) {
+            // Single-port Node HTTP server serving static/public/index.html (e.g. webtor-lite, project 52, blender2)
             frontend.type = 'integrated';
             frontend.command = '';
+            frontend.port = serverPort;
+            frontend.url = serverPort ? `http://127.0.0.1:${serverPort}` : '';
+          } else {
+            frontend.command = clientScriptName ? runScriptCmd(pm, clientScriptName) : combinedCommand || frontend.command;
+            if (hasWorkspacesWeb && !frontend.port) frontend.port = 5173;
           }
         }
 
-        const htmlTitle = hasIndexHtml ? extractHtmlTitle(path.join(resolved, 'index.html')) : '';
+        const entryForTitle = hasIndexHtml ? 'index.html' : publicIndexHtml;
+        const htmlTitle = entryForTitle ? extractHtmlTitle(path.join(resolved, entryForTitle)) : '';
         const prettyPkgName = pkg.name && !/^project[-_\s]?\d+$/i.test(pkg.name) ? pkg.name : '';
         const displayName = htmlTitle || readme.title || prettyPkgName || folderName;
 
@@ -427,28 +721,28 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '') {
           backend,
           combinedCommand,
           detectedReason: `package.json (${stack.join(', ')})`,
-          mtime: stat.mtime.toISOString(),
+          mtime,
         };
       }
     }
   }
 
-  // 2. Check standalone Node HTTP server without package.json (e.g., server.js + public/)
+  // 2. Check Split-Folder Fullstack & Python Package Web App at parent root (avoids creating duplicate FE + BE cards!)
+  if (!isInternalSubcheck) {
+    const splitFullstack = detectSplitFolderFullstack(resolved, dirs, files, relativeLabel, readme, git, batHint, mtime);
+    if (splitFullstack) return splitFullstack;
+
+    const pyPkgWeb = detectPythonPackageWebApp(resolved, dirs, files, relativeLabel, readme, git, batHint, mtime);
+    if (pyPkgWeb) return pyPkgWeb;
+  }
+
+  // 3. Check standalone Node HTTP server without package.json (e.g., server.js + public/)
   const nodeServerFile = ['server.js', 'server.mjs', 'app.js'].find((f) => files.includes(f));
   if (nodeServerFile) {
-    const code = safeReadText(path.join(resolved, nodeServerFile), 64 * 1024);
-    const isBrowserScript = /document\.(getElementById|querySelector|createElement)|window\.addEventListener/.test(code) && !/require\(|createServer|express\(|from\s+['"]node:/.test(code);
-    const isNodeServer = !isBrowserScript && /(createServer|express\(|fastify\(|require\(['"](?:node:)?http['"]|from\s+['"]node:(?:http|https|fs|path|crypto)['"]|\.(?:listen)\(\s*(?:\d|port|PORT))/.test(code);
-    if (isNodeServer) {
-      const port = detectPortFromCode(code) || batHint?.port || 3000;
-      const webHtml =
-        hasIndexHtml
-          ? 'index.html'
-          : fs.existsSync(path.join(resolved, 'public', 'index.html'))
-          ? 'public/index.html'
-          : fs.existsSync(path.join(resolved, 'web', 'index.html'))
-          ? 'web/index.html'
-          : '';
+    const { isServer, port: codePort } = isPureNodeServerFile(path.join(resolved, nodeServerFile));
+    if (isServer) {
+      const port = codePort || batHint?.port || 3000;
+      const webHtml = hasIndexHtml ? 'index.html' : publicIndexHtml;
       const htmlTitle = webHtml ? extractHtmlTitle(path.join(resolved, webHtml)) : '';
       return {
         name: htmlTitle || readme.title || folderName,
@@ -475,70 +769,176 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '') {
           port,
           healthUrl: port ? `http://127.0.0.1:${port}` : '',
         },
-        combinedCommand: '',
+        combinedCommand: batHint?.fallbackCmd || '',
         detectedReason: `Node 服务入口 ${nodeServerFile}`,
-        mtime: stat.mtime.toISOString(),
+        mtime,
       };
     }
   }
 
-  // 3. Check Python Web Server / Dashboard (server.py, hub.py, app.py, launch_dashboard.py)
-  const pyPriority = ['server.py', 'hub.py', 'app.py', 'main.py', 'web.py', 'launch_dashboard.py', 'dashboard.py'];
+  // 4. Check Python Web Server / Dashboard (prioritize launch_studio.py / start.py / hub.py / server.py)
+  const pyPriority = [
+    'launch_studio.py',
+    'launch_dashboard.py',
+    'start.py',
+    'hub.py',
+    'server.py',
+    'app.py',
+    'main.py',
+    'web.py',
+    'dashboard.py',
+  ];
   const pyCandidates = [
     ...pyPriority.filter((f) => files.includes(f)),
     ...files.filter((f) => /\.py$/i.test(f) && /(server|web|dashboard|hub|app|ui)/i.test(f) && !pyPriority.includes(f)),
   ];
 
-  for (const pyFile of pyCandidates) {
-    const info = looksLikePythonWebFile(path.join(resolved, pyFile));
-    const hasWebSubdir =
-      fs.existsSync(path.join(resolved, 'web', 'index.html')) ||
-      fs.existsSync(path.join(resolved, 'static', 'index.html')) ||
-      fs.existsSync(path.join(resolved, 'templates', 'index.html'));
-    const launchedByBat = Boolean(batHint?.pyCmd && batHint.pyCmd.includes(pyFile));
-    if (info.isWeb || (hasWebSubdir && launchedByBat)) {
-      const port = info.port || batHint?.port || null;
-      const staticHtml =
-        staticEntryHtml ||
-        (fs.existsSync(path.join(resolved, 'web', 'index.html')) ? 'web/index.html' : '') ||
-        (fs.existsSync(path.join(resolved, 'static', 'index.html')) ? 'static/index.html' : '') ||
-        (fs.existsSync(path.join(resolved, 'templates', 'index.html')) ? 'templates/index.html' : '');
-      const htmlTitle = staticHtml ? extractHtmlTitle(path.join(resolved, staticHtml)) : '';
-      const versionFile = files.includes('version') ? safeReadText(path.join(resolved, 'version'), 64).trim() : '';
+  // Skip standalone `web.py` inside a Python package folder (handled by parent `python -m <pkg>.web`)
+  const isInsidePyPackage = files.includes('__init__.py') && !files.includes('requirements.txt') && !batHint;
 
+  if (!isInsidePyPackage) {
+    for (const pyFile of pyCandidates) {
+      const info = looksLikePythonWebFile(path.join(resolved, pyFile));
+      const hasWebSubdir = Boolean(publicIndexHtml || hasIndexHtml || fs.existsSync(path.join(resolved, 'templates', 'index.html')));
+      const launchedByBat = Boolean(batHint?.pyCmd && batHint.pyCmd.includes(pyFile));
+      if (info.isWeb || (hasWebSubdir && launchedByBat)) {
+        // Prefer port from bat launcher (e.g. run.bat 8501) over fallback server.py port
+        const port = batHint?.port || info.port || null;
+        const staticHtml =
+          staticEntryHtml ||
+          publicIndexHtml ||
+          (fs.existsSync(path.join(resolved, 'templates', 'index.html')) ? 'templates/index.html' : '');
+        const htmlTitle = staticHtml ? extractHtmlTitle(path.join(resolved, staticHtml)) : '';
+        const versionFile = files.includes('version') ? safeReadText(path.join(resolved, 'version'), 64).trim() : '';
+
+        // Check if studio/dist/index.html exists (aggregated studio like project 58)
+        const studioDistHtml = fs.existsSync(path.join(resolved, 'studio', 'dist', 'index.html'))
+          ? 'studio/dist/index.html'
+          : '';
+        const studioTitle = studioDistHtml ? extractHtmlTitle(path.join(resolved, studioDistHtml)) : '';
+
+        return {
+          name: studioTitle || htmlTitle || readme.title || folderName,
+          folderName: relativeLabel || folderName,
+          path: resolved,
+          description: readme.desc || `Python Web 服务 (${pyFile})`,
+          category: 'python-web',
+          stack: [...(info.stack.length ? info.stack : ['Python', 'Web Server']), ...(staticHtml || studioDistHtml ? ['HTML'] : [])],
+          tags: ['Python', '后端服务'],
+          version: versionFile || '1.0.0',
+          gitCommit: git?.gitCommit || '',
+          frontend: {
+            type: 'integrated',
+            entryFile: studioDistHtml || staticHtml,
+            command: '',
+            cwd: '',
+            port,
+            url: port ? `http://127.0.0.1:${port}` : '',
+          },
+          backend: {
+            enabled: true,
+            command: batHint?.pyCmd || `python ${pyFile}`,
+            cwd: '',
+            port,
+            healthUrl: port ? `http://127.0.0.1:${port}` : '',
+          },
+          combinedCommand: '',
+          detectedReason: `Python Web 入口 ${batHint?.pyCmd || pyFile}`,
+          mtime,
+        };
+      }
+    }
+  }
+
+  // 5. Check Non-Python Web Services: Go, Docker Compose Web, or Dedicated .cmd/.bat Web Launchers
+  if (files.includes('go.mod') && files.includes('main.go')) {
+    const goCode = safeReadText(path.join(resolved, 'main.go'), 16384);
+    if (/ListenAndServe|gin\.|fiber\.|echo\.|http\.Handle/i.test(goCode)) {
+      const port = detectPortFromCode(goCode) || 8080;
       return {
-        name: htmlTitle || readme.title || folderName,
+        name: readme.title || folderName,
         folderName: relativeLabel || folderName,
         path: resolved,
-        description: readme.desc || `Python Web 服务 (${pyFile})`,
-        category: 'python-web',
-        stack: [...(info.stack.length ? info.stack : ['Python', 'Web Server']), ...(staticHtml ? ['HTML'] : [])],
-        tags: ['Python', '后端服务'],
-        version: versionFile || '1.0.0',
+        description: readme.desc || 'Go Web 本地服务',
+        category: 'tool',
+        stack: ['Go', 'HTTP Server'],
+        tags: ['Go', '后端服务'],
+        version: '1.0.0',
         gitCommit: git?.gitCommit || '',
-        frontend: {
-          type: staticHtml && !port ? 'static-html' : 'integrated',
-          entryFile: staticHtml,
-          command: '',
-          cwd: '',
-          port,
-          url: port ? `http://127.0.0.1:${port}` : '',
-        },
-        backend: {
-          enabled: true,
-          command: batHint?.pyCmd || `python ${pyFile}`,
-          cwd: '',
-          port,
-          healthUrl: port ? `http://127.0.0.1:${port}` : '',
-        },
+        frontend: { type: 'integrated', entryFile: '', command: '', cwd: '', port, url: `http://127.0.0.1:${port}` },
+        backend: { enabled: true, command: 'go run .', cwd: '', port, healthUrl: `http://127.0.0.1:${port}` },
         combinedCommand: '',
-        detectedReason: `Python Web 入口 ${pyFile}`,
-        mtime: stat.mtime.toISOString(),
+        detectedReason: 'Go Web 服务 (main.go)',
+        mtime,
       };
     }
   }
 
-  // 4. Check Standalone HTML Web Page / Interactive Report / Dashboard
+  const composeFile = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yaml', 'compose.yml'].find((f) => files.includes(f));
+  if (composeFile) {
+    const yml = safeReadText(path.join(resolved, composeFile), 16384);
+    const portMatch = yml.match(/['"]?(?:127\.0\.0\.1:)?(\d{4,5}):\d{2,5}['"]?/);
+    if (portMatch) {
+      const port = Number(portMatch[1]);
+      return {
+        name: readme.title || folderName,
+        folderName: relativeLabel || folderName,
+        path: resolved,
+        description: readme.desc || `Docker Compose 本地 Web 服务 (${composeFile})`,
+        category: 'tool',
+        stack: ['Docker', 'Compose'],
+        tags: ['Docker', '本地服务'],
+        version: '1.0.0',
+        gitCommit: git?.gitCommit || '',
+        frontend: { type: 'integrated', entryFile: '', command: '', cwd: '', port, url: `http://127.0.0.1:${port}` },
+        backend: { enabled: true, command: `docker compose up`, cwd: '', port, healthUrl: `http://127.0.0.1:${port}` },
+        combinedCommand: '',
+        detectedReason: `Docker Compose (${composeFile})`,
+        mtime,
+      };
+    }
+  }
+
+  // Dedicated .cmd / .bat web launcher (e.g. project 51 start.cmd, project 37 Start-InfiniteCanvas.cmd, claude/project 11 dsh-web.cmd)
+  if (!isInternalSubcheck && batHint && batHint.isWebLauncher && (batHint.fallbackCmd || batHint.pyCmd || batHint.nodeCmd || batHint.npmCmd)) {
+    const cmd = batHint.pyCmd || batHint.nodeCmd || batHint.npmCmd || batHint.fallbackCmd;
+    const port = batHint.port || null;
+    const hasFeSubdir = dirs.includes('frontend') || dirs.includes('web');
+    const feTitle = hasFeSubdir && fs.existsSync(path.join(resolved, 'frontend', 'index.html'))
+      ? extractHtmlTitle(path.join(resolved, 'frontend', 'index.html'))
+      : '';
+    return {
+      name: feTitle || readme.title || folderName,
+      folderName: relativeLabel || folderName,
+      path: resolved,
+      description: readme.desc || `本地 Web 启动器 (${batHint.batFile})`,
+      category: hasFeSubdir ? 'fullstack' : 'tool',
+      stack: [batHint.batFile.endsWith('.cmd') ? 'CMD' : 'BAT', ...(hasFeSubdir ? ['Web UI'] : ['Local Service'])],
+      tags: ['本地服务', '一键启动'],
+      version: '1.0.0',
+      gitCommit: git?.gitCommit || '',
+      frontend: {
+        type: 'integrated',
+        entryFile: hasFeSubdir && fs.existsSync(path.join(resolved, 'frontend', 'index.html')) ? 'frontend/index.html' : staticEntryHtml || publicIndexHtml,
+        command: '',
+        cwd: '',
+        port,
+        url: port ? `http://127.0.0.1:${port}` : '',
+      },
+      backend: {
+        enabled: true,
+        command: cmd,
+        cwd: '',
+        port,
+        healthUrl: port ? `http://127.0.0.1:${port}` : '',
+      },
+      combinedCommand: '',
+      detectedReason: `启动脚本 ${batHint.batFile}`,
+      mtime,
+    };
+  }
+
+  // 6. Check Standalone HTML Web Page / Interactive Report / Dashboard
   if (staticEntryHtml) {
     const htmlFull = path.join(resolved, staticEntryHtml);
     const htmlTitle = extractHtmlTitle(htmlFull);
@@ -572,7 +972,7 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '') {
       },
       combinedCommand: '',
       detectedReason: `静态入口 ${staticEntryHtml}`,
-      mtime: stat.mtime.toISOString(),
+      mtime,
     };
   }
 
@@ -619,7 +1019,7 @@ export function scanAgentDirectory(rootPath, maxDepth = 2) {
           isTrashed: Boolean(existing?.trashed),
           existingId: existing?.id || null,
         });
-        // Do not descend into sub-folders of an already matched project unless it's a pure static file container
+        // Do NOT descend into sub-folders of an already matched fullstack/app project
         if (detected.category !== 'static') {
           continue;
         }
@@ -633,7 +1033,6 @@ export function scanAgentDirectory(rootPath, maxDepth = 2) {
 
   walk(resolvedRoot, 1);
 
-  // Sort: new discoveries first, then by recent modification time
   discovered.sort((a, b) => {
     if (a.alreadyImported !== b.alreadyImported) return a.alreadyImported ? 1 : -1;
     return new Date(b.mtime).getTime() - new Date(a.mtime).getTime();

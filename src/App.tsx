@@ -356,6 +356,15 @@ export default function App() {
     notify(`已停止 ${stoppable.length} 个运行中的本地服务`, 'info');
   }
 
+  async function handleOpenFolder(targetPath: string) {
+    try {
+      await api.openFolder(targetPath);
+      notify('已在资源管理器中打开本地文件夹', 'info');
+    } catch (err: any) {
+      notify(err.message || '打开本地文件夹失败', 'error');
+    }
+  }
+
   async function handleTogglePin(project: Project) {
     try {
       const updated = await api.updateProject(project.id, { pinned: !project.pinned });
@@ -694,7 +703,7 @@ export default function App() {
                         onStart={handleStart}
                         onStop={handleStop}
                         onOpenPreview={(p, url) => setPreviewState({ project: p, url })}
-                        onOpenFolder={(p) => api.openFolder(p.path)}
+                        onOpenFolder={(p) => handleOpenFolder(p.path)}
                         onCopyText={handleCopyText}
                       />
                     ))}

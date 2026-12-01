@@ -341,89 +341,140 @@ export function ProjectCard({
           onClick={(e) => e.stopPropagation()}
           className="rounded-xl bg-[#F8FAFC] border border-[#EAECF0] px-2.5 py-2 mb-3 space-y-1.5 text-[11.5px] font-mono"
         >
-          {/* Frontend Address Row */}
-          <div className="flex items-center justify-between gap-1.5 min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  isFrontendRunning || project.frontend.type === 'static-html'
-                    ? 'bg-emerald-500'
-                    : feConflict
-                    ? 'bg-amber-500'
-                    : 'bg-[#CBD5E1]'
-                }`}
-              />
-              <span className="text-[10px] font-sans font-semibold px-1.5 py-0.2 rounded bg-white border border-[#E4E7EC] text-[#1D4ED8] shrink-0">
-                前端
-              </span>
-              {fullFrontendUrl ? (
-                <a
-                  href={frontendUrl || '#'}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[#334155] hover:text-[#1D4ED8] hover:underline truncate"
-                  title={fullFrontendUrl}
-                >
-                  {project.frontend.type === 'static-html'
-                    ? `:4160/preview/${project.frontend.entryFile || 'index.html'}`
-                    : fullFrontendUrl.replace(/^https?:\/\//, '')}
-                </a>
-              ) : (
-                <span className="text-[#94A3B8]">未配置地址</span>
-              )}
-            </div>
-            {fullFrontendUrl && (
-              <button
-                onClick={() => onCopyText(fullFrontendUrl, '前端地址')}
-                title="复制前端地址"
-                className="p-1 rounded text-[#94A3B8] hover:text-[#111318] hover:bg-white shrink-0 cursor-pointer"
-              >
-                <Copy size={12} />
-              </button>
-            )}
-          </div>
+          {/* Single-port integrated service vs Dual-port frontend/backend */}
+          {(() => {
+            const sameUrl =
+              project.backend.enabled &&
+              fullFrontendUrl &&
+              backendUrl &&
+              fullFrontendUrl.replace(/^https?:\/\/(127\.0\.0\.1|localhost)/i, 'localhost').replace(/\/+$/, '') ===
+                backendUrl.replace(/^https?:\/\/(127\.0\.0\.1|localhost)/i, 'localhost').replace(/\/+$/, '');
 
-          {/* Backend Address Row (only if backend enabled) */}
-          {project.backend.enabled && (
-            <div className="flex items-center justify-between gap-1.5 min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    isBackendRunning
-                      ? 'bg-emerald-500 animate-pulse'
-                      : beConflict
-                      ? 'bg-amber-500'
-                      : 'bg-[#CBD5E1]'
-                  }`}
-                />
-                <span className="text-[10px] font-sans font-semibold px-1.5 py-0.2 rounded bg-white border border-[#E4E7EC] text-emerald-700 shrink-0">
-                  后端
-                </span>
-                {backendUrl ? (
-                  <a
-                    href={backendUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[#334155] hover:text-emerald-700 hover:underline truncate"
-                    title={backendUrl}
+            if (sameUrl) {
+              return (
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        isAnyRunning
+                          ? 'bg-emerald-500 animate-pulse'
+                          : feConflict || beConflict
+                          ? 'bg-amber-500'
+                          : 'bg-[#CBD5E1]'
+                      }`}
+                    />
+                    <span className="text-[10px] font-sans font-semibold px-1.5 py-0.2 rounded bg-white border border-[#E4E7EC] text-[#1D4ED8] shrink-0">
+                      服务
+                    </span>
+                    <a
+                      href={frontendUrl || backendUrl || '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#334155] hover:text-[#1D4ED8] hover:underline truncate"
+                      title={fullFrontendUrl || backendUrl || ''}
+                    >
+                      {(fullFrontendUrl || backendUrl || '').replace(/^https?:\/\//, '')}
+                    </a>
+                  </div>
+                  <button
+                    onClick={() => onCopyText(fullFrontendUrl || backendUrl || '', '访问地址')}
+                    title="复制访问地址"
+                    className="p-1 rounded text-[#94A3B8] hover:text-[#111318] hover:bg-white shrink-0 cursor-pointer"
                   >
-                    {backendUrl.replace(/^https?:\/\//, '')}
-                  </a>
-                ) : (
-                  <span className="text-[#94A3B8]">动态端口</span>
+                    <Copy size={12} />
+                  </button>
+                </div>
+              );
+            }
+
+            return (
+              <>
+                {/* Frontend Address Row */}
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        isFrontendRunning || project.frontend.type === 'static-html'
+                          ? 'bg-emerald-500'
+                          : feConflict
+                          ? 'bg-amber-500'
+                          : 'bg-[#CBD5E1]'
+                      }`}
+                    />
+                    <span className="text-[10px] font-sans font-semibold px-1.5 py-0.2 rounded bg-white border border-[#E4E7EC] text-[#1D4ED8] shrink-0">
+                      前端
+                    </span>
+                    {fullFrontendUrl ? (
+                      <a
+                        href={frontendUrl || '#'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#334155] hover:text-[#1D4ED8] hover:underline truncate"
+                        title={fullFrontendUrl}
+                      >
+                        {project.frontend.type === 'static-html'
+                          ? `:4160/preview/${project.frontend.entryFile || 'index.html'}`
+                          : fullFrontendUrl.replace(/^https?:\/\//, '')}
+                      </a>
+                    ) : (
+                      <span className="text-[#94A3B8]">未配置地址</span>
+                    )}
+                  </div>
+                  {fullFrontendUrl && (
+                    <button
+                      onClick={() => onCopyText(fullFrontendUrl, '前端地址')}
+                      title="复制前端地址"
+                      className="p-1 rounded text-[#94A3B8] hover:text-[#111318] hover:bg-white shrink-0 cursor-pointer"
+                    >
+                      <Copy size={12} />
+                    </button>
+                  )}
+                </div>
+
+                {/* Backend Address Row (only if backend enabled) */}
+                {project.backend.enabled && (
+                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          isBackendRunning
+                            ? 'bg-emerald-500 animate-pulse'
+                            : beConflict
+                            ? 'bg-amber-500'
+                            : 'bg-[#CBD5E1]'
+                        }`}
+                      />
+                      <span className="text-[10px] font-sans font-semibold px-1.5 py-0.2 rounded bg-white border border-[#E4E7EC] text-emerald-700 shrink-0">
+                        后端
+                      </span>
+                      {backendUrl ? (
+                        <a
+                          href={backendUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[#334155] hover:text-emerald-700 hover:underline truncate"
+                          title={backendUrl}
+                        >
+                          {backendUrl.replace(/^https?:\/\//, '')}
+                        </a>
+                      ) : (
+                        <span className="text-[#94A3B8]">动态端口</span>
+                      )}
+                    </div>
+                    {backendUrl && (
+                      <button
+                        onClick={() => onCopyText(backendUrl, '后端地址')}
+                        title="复制后端地址"
+                        className="p-1 rounded text-[#94A3B8] hover:text-[#111318] hover:bg-white shrink-0 cursor-pointer"
+                      >
+                        <Copy size={12} />
+                      </button>
+                    )}
+                  </div>
                 )}
-              </div>
-              {backendUrl && (
-                <button
-                  onClick={() => onCopyText(backendUrl, '后端地址')}
-                  title="复制后端地址"
-                  className="p-1 rounded text-[#94A3B8] hover:text-[#111318] hover:bg-white shrink-0 cursor-pointer"
-                >
-                  <Copy size={12} />
-                </button>
-              )}
-            </div>
-          )}
+              </>
+            );
+          })()}
 
           {/* Quick Sub-App Links (e.g. ?app=workspace) */}
           {project.quickLinks && project.quickLinks.length > 0 && baseOpenOrigin && (

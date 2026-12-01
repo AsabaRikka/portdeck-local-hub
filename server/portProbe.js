@@ -97,8 +97,14 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
   for (const p of projects) {
     const rt = processManager.getProjectRuntime(p.id, externalMatches.get(p.id));
 
-    // Frontend port binding
+    // Frontend port binding (skip for single-port integrated projects where backend owns the same port)
     const feLivePort = rt.frontend.detectedPort || rt.combined.detectedPort || null;
+    const beCandidatePort = rt.backend.detectedPort || rt.combined.detectedPort || p.backend?.port || null;
+    const isSinglePortIntegrated =
+      p.frontend?.type === 'integrated' &&
+      p.backend?.enabled &&
+      Boolean(beCandidatePort) &&
+      (!feLivePort || feLivePort === beCandidatePort);
     const fePort = feLivePort || p.frontend?.port || (p.frontend?.type === 'static-html' ? hubPort : null);
     const feRunning =
       rt.frontend.status === 'running' ||
@@ -106,7 +112,7 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
       (p.frontend?.type === 'integrated' && rt.backend.status === 'running') ||
       p.frontend?.type === 'static-html';
 
-    if (fePort && p.frontend?.type !== 'static-html') {
+    if (fePort && p.frontend?.type !== 'static-html' && !isSinglePortIntegrated) {
       uniquePorts.add(fePort);
       bindings.push({
         key: `${p.id}:frontend`,

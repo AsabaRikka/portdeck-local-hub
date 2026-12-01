@@ -1,12 +1,15 @@
 import type {
+  DiscoveredDeskcraftPeer,
   GitDetail,
   GitOverview,
   LanShareStatus,
+  LocalHostMeta,
   PortMatrix,
   Project,
   ProjectBrandingInfo,
   ProjectLogs,
   ProjectRuntime,
+  RemoteNode,
   ScanResult,
   ScanRoot,
   UnmatchedProcess,
@@ -374,6 +377,89 @@ export const api = {
     request<LanShareStatus>('/api/lan/stop-all', {
       method: 'POST',
     }),
+
+  getRemoteNodes: () =>
+    request<{ localHost: LocalHostMeta; nodes: RemoteNode[] }>('/api/remote-nodes'),
+
+  discoverDeskcraftPeers: () =>
+    request<{ peers: DiscoveredDeskcraftPeer[] }>('/api/remote-nodes/discover'),
+
+  importDiscoveredPeers: (hosts?: string[]) =>
+    request<{ imported: RemoteNode[]; nodes: RemoteNode[] }>('/api/remote-nodes/import-discovered', {
+      method: 'POST',
+      body: JSON.stringify(hosts ? { hosts } : {}),
+    }),
+
+  testRemoteNode: (payload: { nodeId?: string; host?: string; port?: number; token?: string }) =>
+    request<{ ok: boolean; info: any }>('/api/remote-nodes/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  addRemoteNode: (payload: {
+    name?: string;
+    host: string;
+    port?: number;
+    token: string;
+    scanRoots?: string[];
+  }) =>
+    request<RemoteNode>('/api/remote-nodes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateRemoteNode: (
+    id: string,
+    payload: { name?: string; host?: string; port?: number; token?: string; scanRoots?: string[] }
+  ) =>
+    request<RemoteNode>(`/api/remote-nodes/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteRemoteNode: (id: string) =>
+    request<{ ok: boolean; nodes: RemoteNode[] }>(`/api/remote-nodes/${id}`, {
+      method: 'DELETE',
+    }),
+
+  inspectRemoteNode: (id: string, scanRoots?: string[]) =>
+    request<{ ok: boolean; node: RemoteNode }>(`/api/remote-nodes/${id}/inspect`, {
+      method: 'POST',
+      body: JSON.stringify(scanRoots ? { scanRoots } : {}),
+    }),
+
+  inspectAllRemoteNodes: () =>
+    request<{ results: { id: string; ok: boolean; error?: string; node: RemoteNode }[]; nodes: RemoteNode[] }>(
+      '/api/remote-nodes/inspect-all',
+      { method: 'POST' }
+    ),
+
+  startRemoteProject: (
+    id: string,
+    payload: { projectPath: string; command: string; port?: number | null }
+  ) =>
+    request<{ ok: boolean; pid: number | null; command: string }>(
+      `/api/remote-nodes/${id}/start-project`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  killRemotePid: (id: string, pid: number) =>
+    request<{ ok: boolean }>(`/api/remote-nodes/${id}/kill-pid`, {
+      method: 'POST',
+      body: JSON.stringify({ pid }),
+    }),
+
+  execRemoteCommand: (id: string, payload: { command: string; cwd?: string; sessionId?: string }) =>
+    request<{ stdout: string; stderr: string; exitCode: number; cwd: string }>(
+      `/api/remote-nodes/${id}/exec`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 };
 
 export function normalizeLocalUrl(url: string | null | undefined): string | null {

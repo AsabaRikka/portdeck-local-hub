@@ -16,17 +16,22 @@ import { api, formatRelativeTime } from './api';
 import type {
   GitOverview,
   LanShareStatus,
+  LocalHostMeta,
   LogEntry,
   PortMatrix,
   Project,
   ProjectCategory,
   ProjectLogs,
   ProjectRuntime,
+  RemoteNode,
   ScanRoot,
   UnmatchedProcess,
 } from './types';
 import { Sidebar, type NavView } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { MachineSwitcherBar } from './components/MachineSwitcherBar';
+import { AddRemoteNodeModal } from './components/AddRemoteNodeModal';
+import { RemoteNodeWorkspace } from './components/RemoteNodeWorkspace';
 import { ProjectCard } from './components/ProjectCard';
 import { ScannerPanel } from './components/ScannerPanel';
 import { PortManagerPanel } from './components/PortManagerPanel';
@@ -53,6 +58,11 @@ export default function App() {
   const [gitLoading, setGitLoading] = useState(false);
   const [lanStatus, setLanStatus] = useState<LanShareStatus | null>(null);
   const [lanLoading, setLanLoading] = useState(false);
+  const [localHostMeta, setLocalHostMeta] = useState<LocalHostMeta | null>(null);
+  const [remoteNodes, setRemoteNodes] = useState<RemoteNode[]>([]);
+  const [selectedMachineId, setSelectedMachineId] = useState<'local' | string>('local');
+  const [inspectingNodeId, setInspectingNodeId] = useState<string | null>(null);
+  const [showAddRemoteModal, setShowAddRemoteModal] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [activeView, setActiveView] = useState<NavView>('all');
@@ -121,6 +131,16 @@ export default function App() {
     }
   }, []);
 
+  const loadRemoteNodes = useCallback(async () => {
+    try {
+      const res = await api.getRemoteNodes();
+      setLocalHostMeta(res.localHost);
+      setRemoteNodes(res.nodes || []);
+    } catch {
+      // silent background failure
+    }
+  }, []);
+
   const loadData = useCallback(async (forceRefresh = false) => {
     if (forceRefresh) setRefreshingLive(true);
     try {
@@ -133,13 +153,14 @@ export default function App() {
       loadPortMatrix();
       loadGitOverview();
       loadLanStatus(false);
+      loadRemoteNodes();
     } catch (err: any) {
       notify(err.message || '加载项目列表失败', 'error');
     } finally {
       setLoading(false);
       setRefreshingLive(false);
     }
-  }, [notify, loadPortMatrix, loadGitOverview, loadLanStatus]);
+  }, [notify, loadPortMatrix, loadGitOverview, loadLanStatus, loadRemoteNodes]);
 
   useEffect(() => {
     loadData();
@@ -526,6 +547,64 @@ export default function App() {
     }
   }
 
+  async function handleInspectRemoteNode(node: RemoteNode) {
+    setInspectingNodeId(node.id);
+    try {
+      const res = await api.inspectRemoteNode(node.id);
+      setRemoteNodes((prev) => prev.map((n) => (n.id === res.node.id ? res.node : n)));
+      const snap = res.node.lastSnapshot;
+      notify(
+        `已完成「${res.node.name}」一键检索：${snap?.projects?.length || 0} 个项目 · ${snap?.liveServices?.length || 0} 个运行中服务 · ${snap?.sessions?.length || 0} 条 AI 会话`,
+        'success'
+      );
+    } catch (err: any) {
+      await loadRemoteNodes();
+      notify(err.message || `检索「${node.name}」失败`, 'error');
+    } finally {
+      setInspectingNodeId(null);
+    }
+  }
+
+  async function handleInspectAllRemoteNodes() {
+    if (remoteNodes.length === 0) return;
+    setInspectingNodeId('all');
+    try {
+      const res = await api.inspectAllRemoteNodes();
+      setRemoteNodes(res.nodes || []);
+      const okCount = (res.results || []).filter((r) => r.ok).length;
+      const failCount = (res.results || []).length - okCount;
+      notify(
+        failCount > 0
+          ? `远程检索完成：${okCount} 台成功，${failCount} 台暂不可达`
+          : `已一键检索全部 ${okCount} 台组网电脑`,
+        okCount > 0 ? 'success' : 'error'
+      );
+    } catch (err: any) {
+      notify(err.message || '批量检索远程节点失败', 'error');
+    } finally {
+      setInspectingNodeId(null);
+    }
+  }
+
+  async function handleDeleteRemoteNode(node: RemoteNode) {
+    try {
+      const res = await api.deleteRemoteNode(node.id);
+      setRemoteNodes(res.nodes || []);
+      if (selectedMachineId === node.id) setSelectedMachineId('local');
+      notify(`已移除远程电脑「${node.name}」`, 'info');
+    } catch (err: any) {
+      notify(err.message || '移除远程电脑失败', 'error');
+    }
+  }
+
+  const activeRemoteNode = useMemo(
+    () =>
+      selectedMachineId !== 'local'
+        ? remoteNodes.find((n) => n.id === selectedMachineId) || null
+        : null,
+    [selectedMachineId, remoteNodes]
+  );
+
   const backendCapableCount = projects.filter(
     (p) => p.backend.enabled || Boolean(p.combinedCommand)
   ).length;
@@ -535,9 +614,15 @@ export default function App() {
       {/* Left Rail */}
       <Sidebar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={(v) => {
+          setSelectedMachineId('local');
+          setActiveView(v);
+        }}
         selectedCategory={selectedCategory}
-        onSelectCategory={setSelectedCategory}
+        onSelectCategory={(cat) => {
+          setSelectedMachineId('local');
+          setSelectedCategory(cat);
+        }}
         projects={projects}
         trashedCount={trashedProjects.length}
         conflictCount={portMatrix?.summary.conflictPorts || 0}
@@ -545,10 +630,12 @@ export default function App() {
         dirtyGitCount={gitOverview?.summary.dirtyRepos || 0}
         scanRoots={scanRoots}
         onQuickScanRoot={(p) => {
+          setSelectedMachineId('local');
           setScannerTargetRoot(p);
           setActiveView('scanner');
         }}
         onQuickScanAll={() => {
+          setSelectedMachineId('local');
           setScanAllTrigger((n) => n + 1);
           setActiveView('scanner');
         }}
@@ -562,6 +649,9 @@ export default function App() {
           searchQuery={searchQuery}
           onSearchChange={(q) => {
             setSearchQuery(q);
+            if (selectedMachineId !== 'local' && q.trim()) {
+              setSelectedMachineId('local');
+            }
             if (
               (activeView === 'scanner' ||
                 activeView === 'ports' ||
@@ -575,7 +665,10 @@ export default function App() {
           }}
           onSyncDisk={handleSyncDisk}
           syncingDisk={refreshingLive}
-          onOpenScanner={() => setActiveView('scanner')}
+          onOpenScanner={() => {
+            setSelectedMachineId('local');
+            setActiveView('scanner');
+          }}
           onOpenAddModal={() => setShowAddModal(true)}
           runningCount={runningProjects.length}
           onStopAll={handleStopAllRunning}
@@ -583,9 +676,40 @@ export default function App() {
           onSortChange={setSortBy}
         />
 
+        {/* Top Multi-Machine Networked Cluster Switcher Section */}
+        <MachineSwitcherBar
+          localHost={localHostMeta}
+          localProjectCount={projects.length}
+          localRunningCount={runningProjects.length}
+          remoteNodes={remoteNodes}
+          selectedMachineId={selectedMachineId}
+          inspectingNodeId={inspectingNodeId}
+          onSelectMachine={(id) => setSelectedMachineId(id)}
+          onInspectNode={handleInspectRemoteNode}
+          onInspectAll={handleInspectAllRemoteNodes}
+          onOpenAddNode={() => setShowAddRemoteModal(true)}
+        />
+
         <main className="flex-1 overflow-y-auto px-6 py-6">
           <div className="max-w-[1440px] mx-auto">
-            {activeView === 'scanner' ? (
+            {activeRemoteNode ? (
+              <RemoteNodeWorkspace
+                node={activeRemoteNode}
+                inspecting={
+                  inspectingNodeId === activeRemoteNode.id || inspectingNodeId === 'all'
+                }
+                onBackLocal={() => setSelectedMachineId('local')}
+                onInspect={() => handleInspectRemoteNode(activeRemoteNode)}
+                onNodeUpdated={(updated) =>
+                  setRemoteNodes((prev) =>
+                    prev.map((n) => (n.id === updated.id ? updated : n))
+                  )
+                }
+                onDeleteNode={handleDeleteRemoteNode}
+                onCopyText={handleCopyText}
+                onNotify={notify}
+              />
+            ) : activeView === 'scanner' ? (
               <ScannerPanel
                 scanRoots={scanRoots}
                 initialRootPath={scannerTargetRoot}
@@ -970,6 +1094,24 @@ export default function App() {
             );
             loadGitOverview();
             loadPortMatrix();
+          }}
+          onNotify={notify}
+        />
+      )}
+
+      {/* Add Remote Networked Computer Modal */}
+      {showAddRemoteModal && (
+        <AddRemoteNodeModal
+          onClose={() => setShowAddRemoteModal(false)}
+          onAdded={(added, autoInspect) => {
+            setRemoteNodes((prev) => {
+              const exists = prev.some((n) => n.id === added.id);
+              return exists ? prev.map((n) => (n.id === added.id ? added : n)) : [...prev, added];
+            });
+            setSelectedMachineId(added.id);
+            if (autoInspect) {
+              handleInspectRemoteNode(added);
+            }
           }}
           onNotify={notify}
         />

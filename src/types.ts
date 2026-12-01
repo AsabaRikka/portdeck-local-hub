@@ -113,6 +113,109 @@ export interface LanShareStatus {
   items: LanShareItem[];
 }
 
+export interface LocalHostMeta {
+  hostname: string;
+  lanIp: string | null;
+  tailscaleIp: string | null;
+}
+
+export interface RemoteDriveInfo {
+  name: string;
+  label: string;
+  totalGB: number;
+  freeGB: number;
+}
+
+export interface RemoteLiveService {
+  pid: number;
+  name: string;
+  ports: number[];
+  commandLine: string;
+  url: string;
+}
+
+export interface RemoteDiscoveredProject {
+  name: string;
+  folderName: string;
+  rootPath: string;
+  path: string;
+  description: string;
+  category: string;
+  stack: string[];
+  command: string;
+  port: number | null;
+  livePort: number | null;
+  livePid: number | null;
+  running: boolean;
+  openUrl: string;
+  gitBranch: string;
+  updatedAt: string;
+}
+
+export interface RemoteAgentSession {
+  id: string;
+  harness: string;
+  title: string;
+  cwd?: string;
+  path: string;
+  sizeKB?: number;
+  updatedAt: string;
+}
+
+export interface RemoteNodeSnapshot {
+  online: boolean;
+  info?: {
+    nodeName?: string;
+    hostname?: string;
+    platform?: string;
+    allowTerminal?: boolean;
+    allowWrite?: boolean;
+    network?: {
+      hostname?: string;
+      tailscale?: { iface: string; ip: string }[];
+      lan?: { iface: string; ip: string }[];
+    };
+  };
+  systemStats?: {
+    hostname: string;
+    osCaption: string;
+    memTotalGB: number;
+    memFreeGB: number;
+    drives: RemoteDriveInfo[];
+  } | null;
+  scanRoots: string[];
+  liveServices: RemoteLiveService[];
+  projects: RemoteDiscoveredProject[];
+  sessions: RemoteAgentSession[];
+  warning?: string;
+  inspectedAt: string;
+}
+
+export interface RemoteNode {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  tokenMasked: string;
+  hasToken: boolean;
+  scanRoots: string[];
+  online: boolean;
+  lastSyncedAt: string | null;
+  lastSnapshot: RemoteNodeSnapshot | null;
+  lastError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DiscoveredDeskcraftPeer {
+  name: string;
+  host: string;
+  port: number;
+  tokenMasked: string;
+  source: string;
+  alreadyAdded: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;

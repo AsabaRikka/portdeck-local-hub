@@ -52,6 +52,7 @@ export function readStore() {
       scanRoots: Array.isArray(parsed.scanRoots) ? parsed.scanRoots : getDefaultData().scanRoots,
       projects: Array.isArray(parsed.projects) ? parsed.projects : [],
       lastScanAt: parsed.lastScanAt || null,
+      lanConfig: parsed.lanConfig && typeof parsed.lanConfig === 'object' ? parsed.lanConfig : undefined,
     };
   } catch {
     const fallback = getDefaultData();

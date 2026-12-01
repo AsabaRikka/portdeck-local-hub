@@ -61,8 +61,14 @@ export function PortManagerPanel({
     try {
       const res = await api.resolvePortConflicts();
       await onProjectsChanged();
-      if (res.changes.length === 0) {
+      const liveList = res.liveConflicts || [];
+      if (res.changes.length === 0 && liveList.length === 0) {
         onNotify('当前没有需要解决的端口冲突', 'info');
+      } else if (res.changes.length === 0 && liveList.length > 0) {
+        const desc = liveList.map((c) => `:${c.port}（${c.projects.join(' / ')}）`).join('、');
+        onNotify(`配置端口已全部错开；仍有 ${liveList.length} 处外部运行中进程共用 ${desc}，在下方停止并重新启动其中一个即可切换到新端口`, 'info');
+      } else if (liveList.length > 0) {
+        onNotify(`已重分配 ${res.changes.length} 个配置端口；另有 ${liveList.length} 处正在运行中的外部进程需重启生效`, 'success');
       } else {
         onNotify(`已自动重新分配 ${res.changes.length} 个冲突端口`, 'success');
       }

@@ -172,6 +172,15 @@ function extractDistinctiveScriptTokens(project) {
     'app.py',
     'app.js',
     'main.py',
+    'server/index.js',
+    'server/index.ts',
+    'server/index.mjs',
+    'server/server.js',
+    'server/server.mjs',
+    'server/app.js',
+    'backend/app.py',
+    'backend/main.py',
+    'backend/server.py',
     'vite',
     'dev',
     'start',
@@ -277,12 +286,15 @@ class LiveProcessDetector {
    * PIDs already managed by processManager.
    * Returns Map<projectId, { frontend?: ..., backend?: ... }>
    */
-  async detectForProjects(projects, managedPids = new Set(), hubPort = 4160, force = false) {
+  async detectForProjects(projects, managedPids = new Set(), hubPort = 4160, force = false, hubRootDir = '') {
     const osProcs = await this.getListeningProcesses(hubPort, force);
     const matchesByProject = new Map();
+    const normHubRoot = hubRootDir ? normalizePath(hubRootDir) : '';
 
     // Prepare normalized project metadata (longest path first to avoid prefix collision)
+    // Exclude Portdeck itself because it is the current Node process (`process.pid`), never an external OS process.
     const projMeta = projects
+      .filter((p) => !normHubRoot || normalizePath(p.path) !== normHubRoot)
       .map((p) => ({
         project: p,
         normPath: normalizePath(p.path),

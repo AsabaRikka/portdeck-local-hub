@@ -136,7 +136,8 @@ app.get('/api/projects', async (req, res) => {
     activeProjects,
     processManager.getManagedPids(),
     PORT,
-    force
+    force,
+    ROOT_DIR
   );
   res.json({
     projects: activeProjects.map((p) => enrichProject(p, matchesByProject.get(p.id))),
@@ -380,9 +381,10 @@ app.get('/api/ports', async (_req, res) => {
       projects,
       processManager.getManagedPids(),
       PORT,
-      true
+      true,
+      ROOT_DIR
     );
-    const matrix = await buildPortMatrix(projects, processManager, PORT, matchesByProject);
+    const matrix = await buildPortMatrix(projects, processManager, PORT, matchesByProject, ROOT_DIR);
     res.json(matrix);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -455,10 +457,35 @@ app.post('/api/ports/resolve-conflicts', async (_req, res) => {
     const projects = getProjects();
     const usedPorts = new Set([PORT]);
     const changes = [];
+    const normRoot = normalizePath(ROOT_DIR);
 
-    // First pass: collect ports that are unique, and track duplicates
+    // Reserve all currently-live OS listening ports so newly assigned ports never collide with running services
+    const { matchesByProject: beforeMatches } = await liveDetector.detectForProjects(
+      projects,
+      processManager.getManagedPids(),
+      PORT,
+      true,
+      ROOT_DIR
+    );
+    for (const ext of beforeMatches.values()) {
+      if (ext?.frontend?.detectedPort) usedPorts.add(Number(ext.frontend.detectedPort));
+      if (ext?.backend?.detectedPort) usedPorts.add(Number(ext.backend.detectedPort));
+    }
+
+    // First pass: collect unique config ports and reassign duplicates (skipping Portdeck itself)
     const seen = new Set([PORT]);
     for (const p of projects) {
+      if (normalizePath(p.path) === normRoot) {
+        // Keep Portdeck itself pinned to its own hub port
+        if (p.frontend?.port !== PORT || p.backend?.port !== PORT) {
+          updateProject(p.id, {
+            frontend: { ...p.frontend, type: 'integrated', port: PORT, url: `http://127.0.0.1:${PORT}` },
+            backend: { ...p.backend, enabled: true, port: PORT, healthUrl: `http://127.0.0.1:${PORT}` },
+          });
+        }
+        continue;
+      }
+
       // Handle frontend port
       const fePort = p.frontend?.type !== 'static-html' ? p.frontend?.port : null;
       if (fePort) {
@@ -508,8 +535,22 @@ app.post('/api/ports/resolve-conflicts', async (_req, res) => {
       }
     }
 
-    const updatedMatrix = await buildPortMatrix(getProjects(), processManager, PORT);
-    res.json({ changes, matrix: updatedMatrix });
+    const refreshedProjects = getProjects();
+    const { matchesByProject: afterMatches } = await liveDetector.detectForProjects(
+      refreshedProjects,
+      processManager.getManagedPids(),
+      PORT,
+      true,
+      ROOT_DIR
+    );
+    const updatedMatrix = await buildPortMatrix(refreshedProjects, processManager, PORT, afterMatches, ROOT_DIR);
+    const liveConflicts = updatedMatrix.portNodes
+      .filter((n) => n.hasConflict)
+      .map((n) => ({
+        port: n.port,
+        projects: n.bindings.map((b) => b.projectName),
+      }));
+    res.json({ changes, liveConflicts, matrix: updatedMatrix });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -988,7 +1029,8 @@ const liveWatchTimer = setInterval(async () => {
       projects,
       processManager.getManagedPids(),
       PORT,
-      true
+      true,
+      ROOT_DIR
     );
     const sigParts = [];
     for (const [pid, m] of matchesByProject.entries()) {

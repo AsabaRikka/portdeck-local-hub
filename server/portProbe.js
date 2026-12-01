@@ -1,5 +1,6 @@
 import net from 'node:net';
 import { execFile } from 'node:child_process';
+import { normalizePath } from './store.js';
 
 /**
  * Probe whether a local TCP port is actively listening on 127.0.0.1 or ::1.
@@ -87,14 +88,17 @@ export async function findFreePort(startPort, reservedPorts = new Set(), maxAtte
 /**
  * Build a complete port & address visualization snapshot for all projects.
  */
-export async function buildPortMatrix(projects, processManager, hubPort = 4160, externalMatches = new Map()) {
+export async function buildPortMatrix(projects, processManager, hubPort = 4160, externalMatches = new Map(), hubRootDir = '') {
   const osPortPids = await getListeningPortPids();
+  const normHubRoot = hubRootDir ? normalizePath(hubRootDir) : '';
 
   // Gather all ports referenced across projects
   const uniquePorts = new Set([hubPort]);
   const bindings = [];
 
   for (const p of projects) {
+    // Portdeck itself is rendered as the dedicated system node on hubPort; never bind it to user pools
+    if (normHubRoot && normalizePath(p.path) === normHubRoot) continue;
     const rt = processManager.getProjectRuntime(p.id, externalMatches.get(p.id));
 
     // Frontend port binding (skip for single-port integrated projects where backend owns the same port)

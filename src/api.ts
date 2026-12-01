@@ -205,6 +205,7 @@ export const api = {
   resolvePortConflicts: () =>
     request<{
       changes: { projectId: string; name: string; role: string; oldPort: number; newPort: number }[];
+      liveConflicts?: { port: number; projects: string[] }[];
       matrix: PortMatrix;
     }>('/api/ports/resolve-conflicts', {
       method: 'POST',

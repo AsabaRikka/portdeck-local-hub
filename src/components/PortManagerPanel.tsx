@@ -325,7 +325,7 @@ export function PortManagerPanel({
               </span>
             </div>
             <span className="font-mono text-[11px] text-[#64748B]">
-              http://127.0.0.1:{hubNode.port}
+              http://localhost:{hubNode.port}
             </span>
           </div>
         )}

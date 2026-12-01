@@ -242,7 +242,7 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
         port: hubPort,
         managedRunning: true,
         managedPid: process.pid,
-        url: `http://127.0.0.1:${hubPort}`,
+        url: `http://localhost:${hubPort}`,
       },
     ],
   });
@@ -259,7 +259,7 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
     if (p.frontend?.type === 'static-html') {
       const entry = (p.frontend.entryFile || 'index.html').replace(/^\/+/, '');
       const encoded = entry.split('/').map(encodeURIComponent).join('/');
-      frontendUrl = `http://127.0.0.1:${hubPort}/preview/${encodeURIComponent(p.id)}/${encoded}`;
+      frontendUrl = `http://localhost:${hubPort}/preview/${encodeURIComponent(p.id)}/${encoded}`;
     } else if (rt.frontend.status === 'running' && rt.frontend.detectedUrl) {
       frontendUrl = rt.frontend.detectedUrl;
     } else if (rt.combined.status === 'running' && rt.combined.detectedUrl) {

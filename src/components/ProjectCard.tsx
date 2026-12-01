@@ -20,7 +20,7 @@ import {
 } from '@phosphor-icons/react';
 import { motion } from 'motion/react';
 import type { GitSummary, Project, ProjectCategory } from '../types';
-import { resolveFrontendUrl } from '../api';
+import { normalizeLocalUrl, resolveFrontendUrl } from '../api';
 
 interface ProjectCardProps {
   project: Project;
@@ -114,14 +114,14 @@ export function ProjectCard({
   const frontendUrl = resolveFrontendUrl(project);
   const fullFrontendUrl = frontendUrl
     ? frontendUrl.startsWith('/')
-      ? `${window.location.origin}${frontendUrl}`
-      : frontendUrl
+      ? normalizeLocalUrl(`${window.location.origin}${frontendUrl}`)
+      : normalizeLocalUrl(frontendUrl)
     : null;
 
   const fePort = rt.frontend.detectedPort || rt.combined.detectedPort || project.frontend.port;
   const bePort = rt.backend.detectedPort || rt.combined.detectedPort || project.backend.port;
   const backendUrl = project.backend.enabled
-    ? rt.backend.detectedUrl || project.backend.healthUrl || (bePort ? `http://localhost:${bePort}` : null)
+    ? normalizeLocalUrl(rt.backend.detectedUrl || project.backend.healthUrl || (bePort ? `http://localhost:${bePort}` : null))
     : null;
 
   const feConflict = Boolean(

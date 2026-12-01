@@ -66,7 +66,7 @@ function enrichProject(project, externalMatch = null) {
       status: 'running',
       pid: process.pid,
       startedAt: null,
-      detectedUrl: `http://127.0.0.1:${PORT}`,
+      detectedUrl: `http://localhost:${PORT}`,
       detectedPort: PORT,
       exitCode: null,
       external: false,
@@ -513,8 +513,8 @@ app.post('/api/ports/resolve-conflicts', async (_req, res) => {
         // Keep Portdeck itself pinned to its own hub port
         if (p.frontend?.port !== PORT || p.backend?.port !== PORT) {
           updateProject(p.id, {
-            frontend: { ...p.frontend, type: 'integrated', port: PORT, url: `http://127.0.0.1:${PORT}` },
-            backend: { ...p.backend, enabled: true, port: PORT, healthUrl: `http://127.0.0.1:${PORT}` },
+            frontend: { ...p.frontend, type: 'integrated', port: PORT, url: `http://localhost:${PORT}` },
+            backend: { ...p.backend, enabled: true, port: PORT, healthUrl: `http://localhost:${PORT}` },
           });
         }
         continue;

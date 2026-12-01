@@ -40,7 +40,9 @@ class ProcessManager extends EventEmitter {
       if (record && record.status === 'running') {
         const urlMatch = line.match(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):(\d{2,5})(?:\/[^\s'"]*)?/i);
         if (urlMatch) {
-          const normalizedUrl = urlMatch[0].replace('0.0.0.0', 'localhost').replace(/[,;.)]+$/, '');
+          const normalizedUrl = urlMatch[0]
+            .replace(/\/\/(?:0\.0\.0\.0|127\.0\.0\.1):/i, '//localhost:')
+            .replace(/[,;.)]+$/, '');
           const port = Number(urlMatch[1]);
           if (record.detectedUrl !== normalizedUrl || record.detectedPort !== port) {
             record.detectedUrl = normalizedUrl;

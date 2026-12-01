@@ -146,7 +146,7 @@ export function reconcileStoreWithDisk(hubRootDir = '', options = {}) {
             if (det.frontend.port !== hubPort) {
               nextFrontend.type = 'integrated';
               nextFrontend.port = det.frontend.port;
-              nextFrontend.url = det.frontend.url || `http://127.0.0.1:${det.frontend.port}`;
+              nextFrontend.url = det.frontend.url || `http://localhost:${det.frontend.port}`;
               frontendChanged = true;
             }
           }

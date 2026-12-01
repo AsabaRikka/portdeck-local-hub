@@ -3,6 +3,7 @@ import {
   Archive,
   Browsers,
   Code,
+  Cube,
   FolderOpen,
   GitBranch,
   HardDrives,
@@ -38,6 +39,7 @@ interface SidebarProps {
 
 const CATEGORY_META: { id: ProjectCategory; label: string; icon: typeof Stack }[] = [
   { id: 'fullstack', label: '全栈应用', icon: Stack },
+  { id: 'integrated', label: '前后端一体化', icon: Cube },
   { id: 'frontend', label: '前端工程', icon: Browsers },
   { id: 'python-web', label: 'Python 服务', icon: HardDrives },
   { id: 'tool', label: '其他 / 工具服务', icon: TerminalWindow },

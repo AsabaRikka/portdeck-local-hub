@@ -1,4 +1,4 @@
-export type ProjectCategory = 'fullstack' | 'frontend' | 'python-web' | 'static' | 'tool';
+export type ProjectCategory = 'fullstack' | 'integrated' | 'frontend' | 'python-web' | 'static' | 'tool';
 
 export type VersionLabel = 'release' | 'feat' | 'fix' | 'ui' | 'snapshot';
 

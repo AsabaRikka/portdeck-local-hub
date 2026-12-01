@@ -5,6 +5,7 @@ import {
   Browsers,
   ClockCounterClockwise,
   Copy,
+  Cube,
   Eye,
   FolderOpen,
   GitBranch,
@@ -48,6 +49,13 @@ const CATEGORY_STYLE: Record<
     iconBg: 'bg-[#1D4ED8]',
     iconText: 'text-white',
     icon: Stack,
+  },
+  integrated: {
+    label: '前后端一体化',
+    strip: 'from-[#EEF2FF] via-[#F5F7FF] to-white',
+    iconBg: 'bg-[#3730A3]',
+    iconText: 'text-white',
+    icon: Cube,
   },
   frontend: {
     label: '前端工程',
@@ -364,7 +372,7 @@ export function ProjectCard({
                       }`}
                     />
                     <span className="text-[10px] font-sans font-semibold px-1.5 py-0.2 rounded bg-white border border-[#E4E7EC] text-[#1D4ED8] shrink-0">
-                      服务
+                      前后端
                     </span>
                     <a
                       href={frontendUrl || backendUrl || '#'}

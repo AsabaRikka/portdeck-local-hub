@@ -23,6 +23,7 @@ interface TrashPanelProps {
 
 const CAT_LABEL: Record<string, string> = {
   fullstack: '全栈应用',
+  integrated: '前后端一体化',
   frontend: '前端工程',
   'python-web': 'Python 服务',
   static: '静态页面',

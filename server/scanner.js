@@ -489,9 +489,9 @@ function detectPythonPackageWebApp(resolved, dirs, files, relativeLabel, readme,
           folderName: relativeLabel || folderName,
           path: resolved,
           description: readme.desc || `Python 模块化 Web 应用 (${d}.${modBase})`,
-          category: hasFrontendUi ? 'fullstack' : 'python-web',
+          category: hasFrontendUi ? 'integrated' : 'python-web',
           stack: [...info.stack, ...(hasFrontendUi ? ['HTML'] : [])],
-          tags: hasFrontendUi ? ['全栈', 'Python'] : ['Python', '后端服务'],
+          tags: hasFrontendUi ? ['前后端一体化', 'Python'] : ['Python', '后端服务'],
           version: '1.0.0',
           gitCommit: git?.gitCommit || '',
           frontend: {
@@ -697,6 +697,7 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '', isInternalS
             (rootNodeServerInfo.isServer || hasBackendDep)
           ) {
             // Single-port Node HTTP server serving static/public/index.html (e.g. webtor-lite, project 52, blender2)
+            category = 'integrated';
             frontend.type = 'integrated';
             frontend.command = '';
             frontend.port = serverPort;
@@ -719,7 +720,10 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '', isInternalS
           description: pkg.description || readme.desc || `${stack.join(' · ')} 本地 Web 项目`,
           category,
           stack,
-          tags: [category === 'fullstack' ? '全栈' : '前端', ...stack.slice(0, 2)],
+          tags: [
+            category === 'integrated' ? '前后端一体化' : category === 'fullstack' ? '全栈' : '前端',
+            ...stack.slice(0, 2),
+          ],
           version: pkg.version || '1.0.0',
           gitCommit: git?.gitCommit || '',
           frontend,
@@ -754,9 +758,9 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '', isInternalS
         folderName: relativeLabel || folderName,
         path: resolved,
         description: readme.desc || `Node.js 本地服务 (${nodeServerFile})`,
-        category: 'fullstack',
+        category: webHtml ? 'integrated' : 'tool',
         stack: ['Node.js', 'HTTP Server', ...(webHtml ? ['Web UI'] : [])],
-        tags: ['全栈', 'Node.js'],
+        tags: webHtml ? ['前后端一体化', 'Node.js'] : ['Node.js', '本地服务'],
         version: '1.0.0',
         gitCommit: git?.gitCommit || '',
         frontend: {
@@ -828,9 +832,9 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '', isInternalS
           folderName: relativeLabel || folderName,
           path: resolved,
           description: readme.desc || `Python Web 服务 (${pyFile})`,
-          category: hasFrontendUi ? 'fullstack' : 'python-web',
+          category: hasFrontendUi ? 'integrated' : 'python-web',
           stack: [...(info.stack.length ? info.stack : ['Python', 'Web Server']), ...(hasFrontendUi ? ['HTML'] : [])],
-          tags: hasFrontendUi ? ['全栈', 'Python'] : ['Python', '后端服务'],
+          tags: hasFrontendUi ? ['前后端一体化', 'Python'] : ['Python', '后端服务'],
           version: versionFile || '1.0.0',
           gitCommit: git?.gitCommit || '',
           frontend: {
@@ -918,7 +922,7 @@ export function inspectProjectDirectory(dirPath, relativeLabel = '', isInternalS
       folderName: relativeLabel || folderName,
       path: resolved,
       description: readme.desc || `本地 Web 启动器 (${batHint.batFile})`,
-      category: hasFeSubdir ? 'fullstack' : 'tool',
+      category: hasFeSubdir ? 'integrated' : 'tool',
       stack: [batHint.batFile.endsWith('.cmd') ? 'CMD' : 'BAT', ...(hasFeSubdir ? ['Web UI'] : ['Local Service'])],
       tags: ['本地服务', '一键启动'],
       version: '1.0.0',

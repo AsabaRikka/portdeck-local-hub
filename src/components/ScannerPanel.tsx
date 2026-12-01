@@ -27,6 +27,7 @@ interface ScannerPanelProps {
 
 const CAT_BADGE: Record<string, string> = {
   fullstack: '全栈应用',
+  integrated: '前后端一体化',
   frontend: '前端工程',
   'python-web': 'Python 服务',
   static: '静态前端',

@@ -214,7 +214,8 @@ export function AddProjectModal({ onClose, onCreated, onNotify }: AddProjectModa
                 onChange={(e) => setCategory(e.target.value as ProjectCategory)}
                 className="w-full h-9 px-3 rounded-xl border border-[#D8DCE3] text-[13px]"
               >
-                <option value="fullstack">全栈应用</option>
+                <option value="fullstack">全栈应用（前后端分离）</option>
+                <option value="integrated">前后端一体化</option>
                 <option value="frontend">前端工程</option>
                 <option value="python-web">Python Web</option>
                 <option value="static">静态页面</option>

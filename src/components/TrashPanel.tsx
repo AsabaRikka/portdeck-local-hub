@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Archive,
   ArrowCounterClockwise,
@@ -10,7 +10,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { api, formatRelativeTime } from '../api';
-import type { Project } from '../types';
+import type { Project, ProjectCategory } from '../types';
 
 interface TrashPanelProps {
   trashedProjects: Project[];
@@ -21,14 +21,24 @@ interface TrashPanelProps {
   onRecycleDisk: (project: Project) => Promise<void>;
 }
 
-const CAT_LABEL: Record<string, string> = {
-  fullstack: '全栈应用',
-  integrated: '前后端一体化',
-  frontend: '前端工程',
-  'python-web': 'Python 服务',
-  static: '静态页面',
-  tool: '本地工具',
-};
+const CAT_ORDER: { id: ProjectCategory; label: string }[] = [
+  { id: 'fullstack', label: '全栈应用' },
+  { id: 'integrated', label: '前后端一体化' },
+  { id: 'frontend', label: '前端工程' },
+  { id: 'python-web', label: 'Python 服务' },
+  { id: 'tool', label: '本地工具' },
+  { id: 'static', label: '静态页面' },
+];
+
+const CAT_LABEL: Record<string, string> = Object.fromEntries(
+  CAT_ORDER.map((c) => [c.id, c.label])
+);
+
+function extractRootLabel(p: string): string {
+  const norm = (p || '').replace(/\\/g, '/');
+  const m = norm.match(/^[a-zA-Z]:\/([^/]+)/);
+  return m ? m[1] : '其他目录';
+}
 
 export function TrashPanel({
   trashedProjects,
@@ -39,10 +49,37 @@ export function TrashPanel({
   onRecycleDisk,
 }: TrashPanelProps) {
   const [query, setQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<ProjectCategory | 'all'>('all');
+  const [selectedRoot, setSelectedRoot] = useState<string>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmRecycle, setConfirmRecycle] = useState<Project | null>(null);
 
+  const rootCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of trashedProjects) {
+      const r = extractRootLabel(p.path);
+      map.set(r, (map.get(r) || 0) + 1);
+    }
+    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
+  }, [trashedProjects]);
+
+  const catCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of trashedProjects) {
+      if (selectedRoot !== 'all' && extractRootLabel(p.path) !== selectedRoot) continue;
+      map.set(p.category, (map.get(p.category) || 0) + 1);
+    }
+    return map;
+  }, [trashedProjects, selectedRoot]);
+
+  const totalInRoot = useMemo(() => {
+    if (selectedRoot === 'all') return trashedProjects.length;
+    return trashedProjects.filter((p) => extractRootLabel(p.path) === selectedRoot).length;
+  }, [trashedProjects, selectedRoot]);
+
   const filtered = trashedProjects.filter((p) => {
+    if (selectedRoot !== 'all' && extractRootLabel(p.path) !== selectedRoot) return false;
+    if (selectedCategory !== 'all' && p.category !== selectedCategory) return false;
     const q = query.trim().toLowerCase();
     if (!q) return true;
     return [p.name, p.folderName, p.path, p.description, p.trashReason || '']
@@ -125,33 +162,116 @@ export function TrashPanel({
         </div>
       ) : (
         <div className="bg-white rounded-2xl border border-[#E4E7EC] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          {/* Search Toolbar */}
-          <div className="px-5 py-3.5 bg-[#FAFBFD] border-b border-[#EEF0F4] flex flex-wrap items-center justify-between gap-3">
-            <div className="text-[13.5px] font-semibold text-[#111318]">
-              已隔离项目 ({filtered.length})
+          {/* Search & Category Filter Toolbar */}
+          <div className="px-5 py-3.5 bg-[#FAFBFD] border-b border-[#EEF0F4] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[13.5px] font-semibold text-[#111318]">
+                  已隔离项目 ({filtered.length})
+                </span>
+                {rootCounts.length > 1 && (
+                  <div className="flex items-center gap-1 pl-2 border-l border-[#E4E7EC]">
+                    <button
+                      onClick={() => setSelectedRoot('all')}
+                      className={`px-2 py-0.5 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer ${
+                        selectedRoot === 'all'
+                          ? 'bg-[#111318] text-white'
+                          : 'text-[#64748B] hover:bg-[#EEF0F4] hover:text-[#111318]'
+                      }`}
+                    >
+                      全部目录
+                    </button>
+                    {rootCounts.map(([rootName, cnt]) => (
+                      <button
+                        key={rootName}
+                        onClick={() => setSelectedRoot(rootName)}
+                        className={`px-2 py-0.5 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer ${
+                          selectedRoot === rootName
+                            ? 'bg-[#111318] text-white'
+                            : 'text-[#64748B] hover:bg-[#EEF0F4] hover:text-[#111318]'
+                        }`}
+                      >
+                        {rootName} ({cnt})
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="relative w-64">
+                <MagnifyingGlass
+                  size={14}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-[#868C98]"
+                />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="筛选已隔离项目..."
+                  className="w-full h-8 pl-8 pr-7 rounded-lg bg-white border border-[#D8DCE3] focus:border-[#1D4ED8] focus:outline-none text-[12.5px]"
+                />
+                {query && (
+                  <button
+                    onClick={() => setQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#111318] cursor-pointer"
+                  >
+                    <X size={12} weight="bold" />
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="relative w-64">
-              <MagnifyingGlass
-                size={14}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#868C98]"
-              />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="筛选已隔离项目..."
-                className="w-full h-8 pl-8 pr-7 rounded-lg bg-white border border-[#D8DCE3] focus:border-[#1D4ED8] focus:outline-none text-[12.5px]"
-              />
-              {query && (
-                <button
-                  onClick={() => setQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#111318] cursor-pointer"
+
+            {/* Category Filter Pills */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                onClick={() => setSelectedCategory('all')}
+                className={`h-7 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                  selectedCategory === 'all'
+                    ? 'bg-[#1D4ED8] text-white shadow-2xs'
+                    : 'bg-white border border-[#E4E7EC] text-[#525866] hover:border-[#CBD5E1] hover:text-[#111318]'
+                }`}
+              >
+                全部分类
+                <span
+                  className={`font-mono text-[11px] ${
+                    selectedCategory === 'all' ? 'text-white/80' : 'text-[#868C98]'
+                  }`}
                 >
-                  <X size={12} weight="bold" />
-                </button>
-              )}
+                  {totalInRoot}
+                </span>
+              </button>
+              {CAT_ORDER.map((cat) => {
+                const cnt = catCounts.get(cat.id) || 0;
+                const active = selectedCategory === cat.id;
+                if (cnt === 0 && !active) return null;
+                return (
+                  <button
+                    key={cat.id}
+                    onClick={() => setSelectedCategory(cat.id)}
+                    className={`h-7 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                      active
+                        ? 'bg-[#1D4ED8] text-white shadow-2xs'
+                        : 'bg-white border border-[#E4E7EC] text-[#525866] hover:border-[#CBD5E1] hover:text-[#111318]'
+                    }`}
+                  >
+                    {cat.label}
+                    <span
+                      className={`font-mono text-[11px] ${
+                        active ? 'text-white/80' : 'text-[#868C98]'
+                      }`}
+                    >
+                      {cnt}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
+
+          {filtered.length === 0 ? (
+            <div className="py-12 px-6 text-center text-[13px] text-[#64748B]">
+              当前筛选条件下没有匹配的隔离项目
+            </div>
+          ) : null}
 
           <div className="divide-y divide-[#EEF0F4]">
             {filtered.map((p) => {

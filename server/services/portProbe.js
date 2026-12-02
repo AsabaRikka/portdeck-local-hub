@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { execFile } from 'node:child_process';
-import { normalizePath } from './store.js';
+import { normalizePath } from '../core/store.js';
 
 /**
  * Probe whether a local TCP port is actively listening on 127.0.0.1 or ::1.

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import http from 'node:http';
-import { normalizePath } from './store.js';
+import { normalizePath } from '../core/store.js';
 
 const CACHE_TTL_MS = 3000;
 const TITLE_CACHE_TTL_MS = 15000;

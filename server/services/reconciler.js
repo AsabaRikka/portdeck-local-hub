@@ -1,6 +1,6 @@
 import fs from 'node:fs';
-import { readStore, writeStore, normalizePath } from './store.js';
-import { inspectProjectDirectory } from './scanner.js';
+import { readStore, writeStore, normalizePath } from '../core/store.js';
+import { inspectProjectDirectory } from './scanner/index.js';
 
 let lastAutoReconcileAt = 0;
 const AUTO_RECONCILE_TTL_MS = 5000;

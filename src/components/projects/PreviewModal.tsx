@@ -8,7 +8,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { motion } from 'motion/react';
-import type { Project } from '../types';
+import type { Project } from '../../types';
 
 interface PreviewModalProps {
   project: Project;

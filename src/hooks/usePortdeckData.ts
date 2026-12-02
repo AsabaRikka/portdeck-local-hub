@@ -11,7 +11,7 @@ import type {
   ScanRoot,
   UnmatchedProcess,
 } from '../types';
-import type { NavView } from '../components/Sidebar';
+import type { NavView } from '../components/layout/Sidebar';
 import type { NotifyFn } from './useToast';
 
 export function usePortdeckData({

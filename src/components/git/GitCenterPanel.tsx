@@ -13,8 +13,8 @@ import {
   Sliders,
   Sparkle,
 } from '@phosphor-icons/react';
-import { api } from '../api';
-import type { GitOverview, GitOverviewItem, Project } from '../types';
+import { api } from '../../api';
+import type { GitOverview, GitOverviewItem, Project } from '../../types';
 
 interface GitCenterPanelProps {
   overview: GitOverview | null;

@@ -9,8 +9,8 @@ import {
   Warning,
   X,
 } from '@phosphor-icons/react';
-import { api, formatRelativeTime } from '../api';
-import type { Project, ProjectCategory } from '../types';
+import { api, formatRelativeTime } from '../../api';
+import type { Project, ProjectCategory } from '../../types';
 
 interface TrashPanelProps {
   trashedProjects: Project[];

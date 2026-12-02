@@ -18,7 +18,7 @@ import {
   TerminalWindow,
   Trash,
 } from '@phosphor-icons/react';
-import type { Project, ProjectCategory, ScanRoot } from '../types';
+import type { Project, ProjectCategory, ScanRoot } from '../../types';
 
 export type NavView = 'all' | 'running' | 'pinned' | 'ports' | 'lan' | 'git' | 'scanner' | 'trash';
 

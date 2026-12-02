@@ -15,8 +15,8 @@ import {
   Warning,
   X,
 } from '@phosphor-icons/react';
-import { api } from '../api';
-import type { PortMatrix, PortNode, Project } from '../types';
+import { api } from '../../api';
+import type { PortMatrix, PortNode, Project } from '../../types';
 
 interface PortManagerPanelProps {
   matrix: PortMatrix | null;

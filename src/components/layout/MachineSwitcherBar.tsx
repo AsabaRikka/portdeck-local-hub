@@ -6,7 +6,7 @@ import {
   Plus,
   WifiHigh,
 } from '@phosphor-icons/react';
-import type { LocalHostMeta, RemoteNode } from '../types';
+import type { LocalHostMeta, RemoteNode } from '../../types';
 
 interface MachineSwitcherBarProps {
   localHost: LocalHostMeta | null;

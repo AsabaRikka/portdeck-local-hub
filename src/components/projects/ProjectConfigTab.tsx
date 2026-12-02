@@ -1,0 +1,290 @@
+import { useEffect, useState } from 'react';
+import { FloppyDisk, MagicWand } from '@phosphor-icons/react';
+import { api } from '../../api';
+import type { Project, ProjectCategory } from '../../types';
+
+interface ProjectConfigTabProps {
+  project: Project;
+  onProjectUpdated: (project: Project) => void;
+  onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+}
+
+export function ProjectConfigTab({
+  project,
+  onProjectUpdated,
+  onNotify,
+}: ProjectConfigTabProps) {
+  const [form, setForm] = useState(() => ({
+    name: project.name,
+    description: project.description,
+    category: project.category as ProjectCategory,
+    stackText: project.stack.join(', '),
+    frontendType: project.frontend.type,
+    frontendEntry: project.frontend.entryFile,
+    frontendCommand: project.frontend.command,
+    frontendPort: project.frontend.port ? String(project.frontend.port) : '',
+    frontendUrl: project.frontend.url,
+    backendEnabled: project.backend.enabled,
+    backendCommand: project.backend.command,
+    backendPort: project.backend.port ? String(project.backend.port) : '',
+    combinedCommand: project.combinedCommand,
+  }));
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  useEffect(() => {
+    setForm({
+      name: project.name,
+      description: project.description,
+      category: project.category,
+      stackText: project.stack.join(', '),
+      frontendType: project.frontend.type,
+      frontendEntry: project.frontend.entryFile,
+      frontendCommand: project.frontend.command,
+      frontendPort: project.frontend.port ? String(project.frontend.port) : '',
+      frontendUrl: project.frontend.url,
+      backendEnabled: project.backend.enabled,
+      backendCommand: project.backend.command,
+      backendPort: project.backend.port ? String(project.backend.port) : '',
+      combinedCommand: project.combinedCommand,
+    });
+  }, [project]);
+
+  async function handleSaveConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingConfig(true);
+    try {
+      const updated = await api.updateProject(project.id, {
+        name: form.name.trim() || project.folderName,
+        description: form.description.trim(),
+        category: form.category,
+        stack: form.stackText
+          .split(/[,，]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        frontend: {
+          type: form.frontendType,
+          entryFile: form.frontendEntry.trim(),
+          command: form.frontendCommand.trim(),
+          port: form.frontendPort ? Number(form.frontendPort) : null,
+          url: form.frontendUrl.trim(),
+        },
+        backend: {
+          enabled: form.backendEnabled,
+          command: form.backendCommand.trim(),
+          port: form.backendPort ? Number(form.backendPort) : null,
+        },
+        combinedCommand: form.combinedCommand.trim(),
+      });
+      onProjectUpdated(updated);
+      onNotify('项目配置已保存', 'success');
+    } catch (err: any) {
+      onNotify(err.message || '保存失败', 'error');
+    } finally {
+      setSavingConfig(false);
+    }
+  }
+
+  return (
+    <form onSubmit={handleSaveConfig} className="space-y-4">
+      <div className="grid grid-cols-2 gap-3">
+        <div className="col-span-2">
+          <label className="block text-[12px] font-medium text-[#525866] mb-1">项目名称</label>
+          <input
+            type="text"
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            className="w-full h-9 px-3 rounded-xl border border-[#D8DCE3] focus:border-[#1D4ED8] focus:outline-none text-[13px]"
+          />
+        </div>
+        <div>
+          <label className="block text-[12px] font-medium text-[#525866] mb-1">项目分类</label>
+          <select
+            value={form.category}
+            onChange={(e) => setForm({ ...form, category: e.target.value as ProjectCategory })}
+            className="w-full h-9 px-3 rounded-xl border border-[#D8DCE3] focus:border-[#1D4ED8] focus:outline-none text-[13px]"
+          >
+            <option value="fullstack">全栈应用（前后端分离）</option>
+            <option value="integrated">前后端一体化</option>
+            <option value="frontend">前端工程</option>
+            <option value="python-web">Python Web</option>
+            <option value="static">静态页面</option>
+            <option value="tool">本地工具</option>
+          </select>
+        </div>
+        <div>
+          <label className="block text-[12px] font-medium text-[#525866] mb-1">
+            技术栈标签 (逗号分隔)
+          </label>
+          <input
+            type="text"
+            value={form.stackText}
+            onChange={(e) => setForm({ ...form, stackText: e.target.value })}
+            className="w-full h-9 px-3 rounded-xl border border-[#D8DCE3] focus:border-[#1D4ED8] focus:outline-none text-[13px] font-mono"
+          />
+        </div>
+        <div className="col-span-2">
+          <label className="block text-[12px] font-medium text-[#525866] mb-1">项目简介</label>
+          <textarea
+            rows={2}
+            value={form.description}
+            onChange={(e) => setForm({ ...form, description: e.target.value })}
+            className="w-full px-3 py-2 rounded-xl border border-[#D8DCE3] focus:border-[#1D4ED8] focus:outline-none text-[13px] resize-none"
+          />
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-[#E4E7EC] p-4 space-y-3 bg-[#FAFBFD]">
+        <div className="text-[13px] font-semibold text-[#111318]">前端配置</div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-[11.5px] font-medium text-[#525866] mb-1">前端类型</label>
+            <select
+              value={form.frontendType}
+              onChange={(e) => setForm({ ...form, frontendType: e.target.value as any })}
+              className="w-full h-9 px-3 rounded-xl bg-white border border-[#D8DCE3] text-[12.5px]"
+            >
+              <option value="dev-server">开发服务器 (Vite / Next)</option>
+              <option value="static-html">静态 HTML 代理</option>
+              <option value="integrated">由后端托管页面</option>
+              <option value="external">自定义链接</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11.5px] font-medium text-[#525866] mb-1">前端端口</label>
+            <input
+              type="number"
+              value={form.frontendPort}
+              onChange={(e) => setForm({ ...form, frontendPort: e.target.value })}
+              placeholder="5173"
+              className="w-full h-9 px-3 rounded-xl bg-white border border-[#D8DCE3] text-[12.5px] font-mono"
+            />
+          </div>
+          <div className="col-span-2">
+            <label className="block text-[11.5px] font-medium text-[#525866] mb-1">前端启动命令</label>
+            <input
+              type="text"
+              value={form.frontendCommand}
+              onChange={(e) => setForm({ ...form, frontendCommand: e.target.value })}
+              placeholder="npm run dev"
+              className="w-full h-9 px-3 rounded-xl bg-white border border-[#D8DCE3] text-[12.5px] font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[11.5px] font-medium text-[#525866] mb-1">静态入口文件</label>
+            <input
+              type="text"
+              value={form.frontendEntry}
+              onChange={(e) => setForm({ ...form, frontendEntry: e.target.value })}
+              placeholder="index.html"
+              className="w-full h-9 px-3 rounded-xl bg-white border border-[#D8DCE3] text-[12.5px] font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[11.5px] font-medium text-[#525866] mb-1">自定义访问 URL</label>
+            <input
+              type="text"
+              value={form.frontendUrl}
+              onChange={(e) => setForm({ ...form, frontendUrl: e.target.value })}
+              placeholder="http://localhost:5173"
+              className="w-full h-9 px-3 rounded-xl bg-white border border-[#D8DCE3] text-[12.5px] font-mono"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-[#E4E7EC] p-4 space-y-3 bg-[#FAFBFD]">
+        <div className="flex items-center justify-between">
+          <div className="text-[13px] font-semibold text-[#111318]">后端 / 服务启动配置</div>
+          <label className="inline-flex items-center gap-2 text-[12px] text-[#475569] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.backendEnabled}
+              onChange={(e) => setForm({ ...form, backendEnabled: e.target.checked })}
+              className="rounded accent-[#1D4ED8]"
+            />
+            启用后端控制
+          </label>
+        </div>
+        <div className="grid grid-cols-3 gap-3">
+          <div className="col-span-2">
+            <label className="block text-[11.5px] font-medium text-[#525866] mb-1">后端启动命令</label>
+            <input
+              type="text"
+              value={form.backendCommand}
+              onChange={(e) => setForm({ ...form, backendCommand: e.target.value })}
+              placeholder="python server.py / npm run dev:server"
+              className="w-full h-9 px-3 rounded-xl bg-white border border-[#D8DCE3] text-[12.5px] font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[11.5px] font-medium text-[#525866] mb-1">后端端口</label>
+            <input
+              type="number"
+              value={form.backendPort}
+              onChange={(e) => setForm({ ...form, backendPort: e.target.value })}
+              placeholder="3001"
+              className="w-full h-9 px-3 rounded-xl bg-white border border-[#D8DCE3] text-[12.5px] font-mono"
+            />
+          </div>
+          <div className="col-span-3">
+            <label className="block text-[11.5px] font-medium text-[#525866] mb-1">
+              一键全栈联合命令（可选，如 concurrently）
+            </label>
+            <input
+              type="text"
+              value={form.combinedCommand}
+              onChange={(e) => setForm({ ...form, combinedCommand: e.target.value })}
+              placeholder="npm run dev"
+              className="w-full h-9 px-3 rounded-xl bg-white border border-[#D8DCE3] text-[12.5px] font-mono"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between pt-2">
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              const res = await api.inspectFolder(project.path);
+              if (res.detected && res.project) {
+                const d = res.project;
+                setForm((prev) => ({
+                  ...prev,
+                  category: d.category || prev.category,
+                  stackText: (d.stack || []).join(', ') || prev.stackText,
+                  frontendType: d.frontend?.type || prev.frontendType,
+                  frontendEntry: d.frontend?.entryFile || '',
+                  frontendCommand: d.frontend?.command || '',
+                  frontendPort: d.frontend?.port ? String(d.frontend.port) : '',
+                  frontendUrl: d.frontend?.url || '',
+                  backendEnabled: Boolean(d.backend?.enabled),
+                  backendCommand: d.backend?.command || '',
+                  backendPort: d.backend?.port ? String(d.backend.port) : '',
+                  combinedCommand: d.combinedCommand || '',
+                }));
+                onNotify(`已重新识别：${d.detectedReason}，点击右侧「保存配置」生效`, 'success');
+              } else {
+                onNotify('未检测到新的启动配置', 'info');
+              }
+            } catch (err: any) {
+              onNotify(err.message || '重新识别失败', 'error');
+            }
+          }}
+          className="h-10 px-4 rounded-xl bg-[#EFF4FF] hover:bg-[#DBEAFE] text-[#1D4ED8] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <MagicWand size={15} weight="bold" />
+          重新自动识别命令
+        </button>
+        <button
+          type="submit"
+          disabled={savingConfig}
+          className="h-10 px-5 rounded-xl bg-[#111318] hover:bg-[#1F242D] text-white text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <FloppyDisk size={15} weight="bold" />
+          {savingConfig ? '保存中...' : '保存配置'}
+        </button>
+      </div>
+    </form>
+  );
+}

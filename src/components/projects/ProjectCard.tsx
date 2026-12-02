@@ -20,8 +20,8 @@ import {
   Warning,
 } from '@phosphor-icons/react';
 import { motion } from 'motion/react';
-import type { GitSummary, Project, ProjectCategory } from '../types';
-import { normalizeLocalUrl, resolveFrontendUrl } from '../api';
+import type { GitSummary, Project, ProjectCategory } from '../../types';
+import { normalizeLocalUrl, resolveFrontendUrl } from '../../api';
 
 interface ProjectCardProps {
   project: Project;

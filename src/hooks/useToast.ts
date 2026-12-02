@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import type { ToastMessage } from '../components/Toast';
+import type { ToastMessage } from '../components/layout/Toast';
 
 export type NotifyFn = (text: string, type?: 'success' | 'error' | 'info') => void;
 

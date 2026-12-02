@@ -9,8 +9,8 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { motion } from 'motion/react';
-import { api } from '../api';
-import type { Project, ProjectBrandingInfo } from '../types';
+import { api } from '../../api';
+import type { Project, ProjectBrandingInfo } from '../../types';
 
 interface BrandingModalProps {
   project: Project;

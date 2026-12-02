@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { FolderOpen, MagicWand, Plus, X } from '@phosphor-icons/react';
 import { motion } from 'motion/react';
-import { api } from '../api';
-import type { Project, ProjectCategory } from '../types';
+import { api } from '../../api';
+import type { Project, ProjectCategory } from '../../types';
 
 interface AddProjectModalProps {
   onClose: () => void;

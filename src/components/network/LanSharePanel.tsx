@@ -16,8 +16,8 @@ import {
   WifiHigh,
   X,
 } from '@phosphor-icons/react';
-import { api } from '../api';
-import type { LanShareStatus, Project } from '../types';
+import { api } from '../../api';
+import type { LanShareStatus, Project } from '../../types';
 
 interface LanSharePanelProps {
   status: LanShareStatus | null;

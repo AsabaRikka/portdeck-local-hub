@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { FolderOpen, FolderPlus, Plus, X } from '@phosphor-icons/react';
 import { motion } from 'motion/react';
-import { api } from '../api';
-import type { ScanRoot } from '../types';
+import { api } from '../../api';
+import type { ScanRoot } from '../../types';
 
 interface AddScanRootModalProps {
   onClose: () => void;

@@ -18,8 +18,8 @@ import {
   Sparkle,
   X,
 } from '@phosphor-icons/react';
-import { api } from '../api';
-import type { GitDetail, GitFileStatus, Project } from '../types';
+import { api } from '../../api';
+import type { GitDetail, GitFileStatus, Project } from '../../types';
 
 interface GitTabProps {
   project: Project;

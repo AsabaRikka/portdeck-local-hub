@@ -11,8 +11,8 @@ import {
   Stack,
   Trash,
 } from '@phosphor-icons/react';
-import { api } from '../api';
-import type { ScanResult, ScanRoot, ScannedProject } from '../types';
+import { api } from '../../api';
+import type { ScanResult, ScanRoot, ScannedProject } from '../../types';
 
 interface ScannerPanelProps {
   scanRoots: ScanRoot[];

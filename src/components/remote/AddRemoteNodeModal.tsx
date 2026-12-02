@@ -8,8 +8,8 @@ import {
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
-import { api } from '../api';
-import type { DiscoveredDeskcraftPeer, RemoteNode } from '../types';
+import { api } from '../../api';
+import type { DiscoveredDeskcraftPeer, RemoteNode } from '../../types';
 
 interface AddRemoteNodeModalProps {
   onClose: () => void;

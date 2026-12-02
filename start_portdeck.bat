@@ -6,13 +6,8 @@ echo ==========================================
 echo   Portdeck Local Hub - Starting...
 echo ==========================================
 
-rem Release existing listener on port 4160 if any
-for /f "tokens=5" %%a in ('netstat -ano ^| findstr /R ":4160 .*LISTENING"') do (
-  if not "%%a"=="0" (
-    echo [0/2] Stopping existing Portdeck process ^(PID %%a^)...
-    taskkill /PID %%a /T /F >nul 2>nul
-  )
-)
+rem Safely stop only an existing Portdeck node process listening on port 4160
+powershell -NoProfile -Command "$pids = Get-NetTCPConnection -LocalPort 4160 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; foreach ($id in $pids) { $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $id) -ErrorAction SilentlyContinue; if ($p -and $p.Name -eq 'node.exe' -and $p.CommandLine -match 'server[/\\]index\.js') { Write-Host ('[0/2] Stopping existing Portdeck (PID ' + $id + ')...'); Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }"
 
 if not exist "dist\index.html" (
   echo [1/2] First launch: building frontend bundle...

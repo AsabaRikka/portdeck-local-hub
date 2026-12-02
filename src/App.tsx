@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowClockwise,
   ArrowRight,
@@ -13,20 +13,11 @@ import {
 } from '@phosphor-icons/react';
 import { AnimatePresence } from 'motion/react';
 import { api, formatRelativeTime } from './api';
-import type {
-  GitOverview,
-  LanShareStatus,
-  LocalHostMeta,
-  LogEntry,
-  PortMatrix,
-  Project,
-  ProjectCategory,
-  ProjectLogs,
-  ProjectRuntime,
-  RemoteNode,
-  ScanRoot,
-  UnmatchedProcess,
-} from './types';
+import type { Project, ProjectCategory } from './types';
+import { useToast } from './hooks/useToast';
+import { useRemoteNodes } from './hooks/useRemoteNodes';
+import { usePortdeckData } from './hooks/usePortdeckData';
+import { useProjectActions } from './hooks/useProjectActions';
 import { Sidebar, type NavView } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { MachineSwitcherBar } from './components/MachineSwitcherBar';
@@ -43,28 +34,9 @@ import { AddProjectModal } from './components/AddProjectModal';
 import { AddScanRootModal } from './components/AddScanRootModal';
 import { BrandingModal } from './components/BrandingModal';
 import { PreviewModal } from './components/PreviewModal';
-import { ToastStack, type ToastMessage } from './components/Toast';
+import { ToastStack } from './components/Toast';
 
 export default function App() {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [trashedProjects, setTrashedProjects] = useState<Project[]>([]);
-  const [unmatchedProcesses, setUnmatchedProcesses] = useState<UnmatchedProcess[]>([]);
-  const [refreshingLive, setRefreshingLive] = useState(false);
-  const [scanRoots, setScanRoots] = useState<ScanRoot[]>([]);
-  const [lastScanAt, setLastScanAt] = useState<string | null>(null);
-  const [portMatrix, setPortMatrix] = useState<PortMatrix | null>(null);
-  const [portLoading, setPortLoading] = useState(false);
-  const [gitOverview, setGitOverview] = useState<GitOverview | null>(null);
-  const [gitLoading, setGitLoading] = useState(false);
-  const [lanStatus, setLanStatus] = useState<LanShareStatus | null>(null);
-  const [lanLoading, setLanLoading] = useState(false);
-  const [localHostMeta, setLocalHostMeta] = useState<LocalHostMeta | null>(null);
-  const [remoteNodes, setRemoteNodes] = useState<RemoteNode[]>([]);
-  const [selectedMachineId, setSelectedMachineId] = useState<'local' | string>('local');
-  const [inspectingNodeId, setInspectingNodeId] = useState<string | null>(null);
-  const [showAddRemoteModal, setShowAddRemoteModal] = useState(false);
-  const [loading, setLoading] = useState(true);
-
   const [activeView, setActiveView] = useState<NavView>('all');
   const [selectedCategory, setSelectedCategory] = useState<ProjectCategory | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -74,223 +46,55 @@ export default function App() {
   const [scanAllTrigger, setScanAllTrigger] = useState(0);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showAddRootModal, setShowAddRootModal] = useState(false);
+  const [showAddRemoteModal, setShowAddRemoteModal] = useState(false);
   const [brandingProject, setBrandingProject] = useState<Project | null>(null);
-
-  const [inspectorState, setInspectorState] = useState<{
-    projectId: string;
-    tab: DrawerTab;
-  } | null>(null);
-  const [logsByProject, setLogsByProject] = useState<Record<string, ProjectLogs>>({});
-  const [busyTarget, setBusyTarget] = useState<string | null>(null);
-
+  const [inspectorState, setInspectorState] = useState<{ projectId: string; tab: DrawerTab } | null>(null);
   const [previewState, setPreviewState] = useState<{ project: Project; url: string } | null>(null);
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const toastIdRef = useRef(1);
 
-  const notify = useCallback((text: string, type: 'success' | 'error' | 'info' = 'info') => {
-    const id = toastIdRef.current++;
-    setToasts((prev) => [...prev, { id, text, type }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3600);
-  }, []);
+  const { toasts, notify, dismissToast, handleCopyText } = useToast();
+  const remote = useRemoteNodes(notify);
+  const data = usePortdeckData({
+    activeView,
+    notify,
+    onAfterLoad: remote.loadRemoteNodes,
+  });
+  const actions = useProjectActions({
+    runningProjects: data.runningProjects,
+    setProjects: data.setProjects,
+    setTrashedProjects: data.setTrashedProjects,
+    setUnmatchedProcesses: data.setUnmatchedProcesses,
+    setScanRoots: data.setScanRoots,
+    setLastScanAt: data.setLastScanAt,
+    setRefreshingLive: data.setRefreshingLive,
+    setLanStatus: data.setLanStatus,
+    loadData: data.loadData,
+    loadPortMatrix: data.loadPortMatrix,
+    loadGitOverview: data.loadGitOverview,
+    notify,
+  });
 
-  const loadPortMatrix = useCallback(async () => {
-    setPortLoading(true);
-    try {
-      const m = await api.getPortMatrix();
-      setPortMatrix(m);
-    } catch {
-      // silent background probe failure
-    } finally {
-      setPortLoading(false);
-    }
-  }, []);
-
-  const loadGitOverview = useCallback(async () => {
-    setGitLoading(true);
-    try {
-      const ov = await api.getGitOverview();
-      setGitOverview(ov);
-    } catch {
-      // silent background failure
-    } finally {
-      setGitLoading(false);
-    }
-  }, []);
-
-  const loadLanStatus = useCallback(async (force = false) => {
-    setLanLoading(true);
-    try {
-      const st = await api.getLanStatus(force);
-      setLanStatus(st);
-    } catch {
-      // silent background failure
-    } finally {
-      setLanLoading(false);
-    }
-  }, []);
-
-  const loadRemoteNodes = useCallback(async () => {
-    try {
-      const res = await api.getRemoteNodes();
-      setLocalHostMeta(res.localHost);
-      setRemoteNodes(res.nodes || []);
-    } catch {
-      // silent background failure
-    }
-  }, []);
-
-  const loadData = useCallback(async (forceRefresh = false) => {
-    if (forceRefresh) setRefreshingLive(true);
-    try {
-      const data = await api.getProjects(forceRefresh);
-      setProjects(data.projects);
-      setTrashedProjects(data.trashedProjects || []);
-      setUnmatchedProcesses(data.unmatchedProcesses || []);
-      setScanRoots(data.scanRoots);
-      setLastScanAt(data.lastScanAt);
-      loadPortMatrix();
-      loadGitOverview();
-      loadLanStatus(false);
-      loadRemoteNodes();
-    } catch (err: any) {
-      notify(err.message || '加载项目列表失败', 'error');
-    } finally {
-      setLoading(false);
-      setRefreshingLive(false);
-    }
-  }, [notify, loadPortMatrix, loadGitOverview, loadLanStatus, loadRemoteNodes]);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  useEffect(() => {
-    if (activeView === 'ports') {
-      loadPortMatrix();
-    } else if (activeView === 'lan') {
-      loadLanStatus(true);
-    } else if (activeView === 'git') {
-      loadGitOverview();
-    } else if (activeView === 'running') {
-      loadData(true);
-    }
-  }, [activeView, loadPortMatrix, loadLanStatus, loadGitOverview, loadData]);
-
-  const gitSummaryById = useMemo(() => {
-    const map = new Map<string, GitOverview['items'][number]>();
-    for (const item of gitOverview?.items || []) {
-      map.set(item.projectId, item);
-    }
-    return map;
-  }, [gitOverview]);
-
-  const handleCopyText = useCallback(
-    (text: string, label: string) => {
-      navigator.clipboard.writeText(text).then(
-        () => notify(`已复制${label}`, 'success'),
-        () => notify(`复制${label}失败`, 'error')
-      );
-    },
-    [notify]
-  );
-
-  const conflictPortsSet = useMemo(
-    () => new Set(portMatrix?.conflictPorts || []),
-    [portMatrix]
-  );
-
-  // Real-time SSE connection for process status & live logs
-  useEffect(() => {
-    const es = new EventSource('/api/events');
-
-    es.addEventListener('status', (ev) => {
-      try {
-        const { projectId, runtime } = JSON.parse((ev as MessageEvent).data) as {
-          projectId: string;
-          runtime: ProjectRuntime;
-        };
-        setProjects((prev) =>
-          prev.map((p) => (p.id === projectId ? { ...p, runtime } : p))
-        );
-        loadPortMatrix();
-      } catch {}
-    });
-
-    es.addEventListener('log', (ev) => {
-      try {
-        const { projectId, target, entry } = JSON.parse((ev as MessageEvent).data) as {
-          projectId: string;
-          target: 'frontend' | 'backend' | 'combined';
-          entry: LogEntry;
-        };
-        setLogsByProject((prev) => {
-          const cur = prev[projectId] || { frontend: [], backend: [], combined: [] };
-          const nextArr = [...cur[target], entry].slice(-400);
-          return {
-            ...prev,
-            [projectId]: { ...cur, [target]: nextArr },
-          };
-        });
-      } catch {}
-    });
-
-    const syncLive = () => {
-      api
-        .getProjects(false)
-        .then((data) => {
-          setProjects(data.projects);
-          setTrashedProjects(data.trashedProjects || []);
-          setUnmatchedProcesses(data.unmatchedProcesses || []);
-          loadPortMatrix();
-          loadGitOverview();
-        })
-        .catch(() => {});
-    };
-
-    es.addEventListener('live-refresh', syncLive);
-    es.addEventListener('connected', syncLive);
-
-    return () => {
-      es.close();
-    };
-  }, [loadPortMatrix]);
-
-  // Load initial logs when opening inspector drawer
   useEffect(() => {
     if (!inspectorState) return;
     const pid = inspectorState.projectId;
     api
       .getLogs(pid)
       .then((logs) => {
-        setLogsByProject((prev) => ({ ...prev, [pid]: logs }));
+        data.setLogsByProject((prev) => ({ ...prev, [pid]: logs }));
       })
       .catch(() => {});
-  }, [inspectorState]);
+  }, [inspectorState, data.setLogsByProject]);
 
   const activeInspectorProject = useMemo(
-    () => (inspectorState ? projects.find((p) => p.id === inspectorState.projectId) || null : null),
-    [inspectorState, projects]
-  );
-
-  const runningProjects = useMemo(
-    () => projects.filter((p) => p.runtime.anyRunning),
-    [projects]
+    () => (inspectorState ? data.projects.find((p) => p.id === inspectorState.projectId) || null : null),
+    [inspectorState, data.projects]
   );
 
   const filteredProjects = useMemo(() => {
-    let list = [...projects];
+    let list = [...data.projects];
+    if (activeView === 'running') list = list.filter((p) => p.runtime.anyRunning);
+    else if (activeView === 'pinned') list = list.filter((p) => p.pinned);
 
-    if (activeView === 'running') {
-      list = list.filter((p) => p.runtime.anyRunning);
-    } else if (activeView === 'pinned') {
-      list = list.filter((p) => p.pinned);
-    }
-
-    if (selectedCategory !== 'all') {
-      list = list.filter((p) => p.category === selectedCategory);
-    }
+    if (selectedCategory !== 'all') list = list.filter((p) => p.category === selectedCategory);
 
     const q = searchQuery.trim().toLowerCase();
     if (q) {
@@ -303,7 +107,7 @@ export default function App() {
           p.version,
           p.runtime.frontend.liveTitle || '',
           p.runtime.backend.liveTitle || '',
-          ...(p.quickLinks || []).map((q) => `${q.label} ${q.path}`),
+          ...(p.quickLinks || []).map((ql) => `${ql.label} ${ql.path}`),
           ...p.stack,
           ...p.tags,
           String(p.frontend.port || ''),
@@ -322,335 +126,57 @@ export default function App() {
       if (sortBy === 'running' && a.runtime.anyRunning !== b.runtime.anyRunning) {
         return a.runtime.anyRunning ? -1 : 1;
       }
-      if (sortBy === 'name') {
-        return a.name.localeCompare(b.name, 'zh-CN');
-      }
+      if (sortBy === 'name') return a.name.localeCompare(b.name, 'zh-CN');
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
     });
 
     return list;
-  }, [projects, activeView, selectedCategory, searchQuery, sortBy]);
+  }, [data.projects, activeView, selectedCategory, searchQuery, sortBy]);
 
-  async function handleStart(
-    project: Project,
-    target: 'frontend' | 'backend' | 'combined' | 'all'
-  ) {
-    const key = `${project.id}:${target}`;
-    setBusyTarget(key);
-    try {
-      const { runtime } = await api.startService(project.id, target);
-      setProjects((prev) =>
-        prev.map((p) => (p.id === project.id ? { ...p, runtime } : p))
-      );
-      notify(`已启动「${project.name}」服务`, 'success');
-    } catch (err: any) {
-      notify(err.message || '启动服务失败', 'error');
-    } finally {
-      setBusyTarget(null);
-    }
-  }
-
-  async function handleStop(
-    project: Project,
-    target: 'frontend' | 'backend' | 'combined' | 'all'
-  ) {
-    const key = `${project.id}:${target}`;
-    setBusyTarget(key);
-    try {
-      const { runtime } = await api.stopService(project.id, target);
-      setProjects((prev) =>
-        prev.map((p) => (p.id === project.id ? { ...p, runtime } : p))
-      );
-      notify(`已停止「${project.name}」服务`, 'info');
-    } catch (err: any) {
-      notify(err.message || '停止服务失败', 'error');
-    } finally {
-      setBusyTarget(null);
-    }
-  }
-
-  async function handleRestart(
-    project: Project,
-    target: 'frontend' | 'backend' | 'combined'
-  ) {
-    const key = `${project.id}:${target}`;
-    setBusyTarget(key);
-    try {
-      const { runtime } = await api.restartService(project.id, target);
-      setProjects((prev) =>
-        prev.map((p) => (p.id === project.id ? { ...p, runtime } : p))
-      );
-      notify(`已重启「${project.name}」`, 'success');
-    } catch (err: any) {
-      notify(err.message || '重启失败', 'error');
-    } finally {
-      setBusyTarget(null);
-    }
-  }
-
-  async function handleSyncDisk() {
-    setRefreshingLive(true);
-    try {
-      const data = await api.syncWithDisk();
-      setProjects(data.projects);
-      setTrashedProjects(data.trashedProjects || []);
-      setUnmatchedProcesses(data.unmatchedProcesses || []);
-      setScanRoots(data.scanRoots || []);
-      setLastScanAt(data.lastScanAt || null);
-      loadPortMatrix();
-      loadGitOverview();
-      const { removed, restored, updated } = data.syncReport;
-      const parts: string[] = [];
-      if (removed.length > 0) parts.push(`清理 ${removed.length} 个已删除/已合并失效项`);
-      if (restored.length > 0) parts.push(`恢复 ${restored.length} 个重构/合并项目`);
-      if (updated.length > 0) parts.push(`更新 ${updated.length} 个项目配置`);
-      if (parts.length > 0) {
-        notify(`磁盘同步完成：${parts.join('，')}`, 'success');
-      } else {
-        notify('磁盘与运行状态已是最新', 'info');
-      }
-    } catch (err: any) {
-      notify(err.message || '同步状态失败', 'error');
-    } finally {
-      setRefreshingLive(false);
-    }
-  }
-
-  async function handleStopAllRunning() {
-    const stoppable = runningProjects.filter((p) => !p.isSelfHub);
-    await Promise.all(
-      stoppable.map((p) => api.stopService(p.id, 'all').catch(() => {}))
-    );
-    await loadData(true);
-    notify(`已停止 ${stoppable.length} 个运行中的本地服务`, 'info');
-  }
-
-  async function handleOpenFolder(targetPath: string) {
-    try {
-      await api.openFolder(targetPath);
-      notify('已在资源管理器中打开本地文件夹', 'info');
-    } catch (err: any) {
-      notify(err.message || '打开本地文件夹失败', 'error');
-    }
-  }
-
-  async function handleToggleLanShare(project: Project) {
-    try {
-      const wantEnable = !project.lanShare?.active;
-      const nextStatus = await api.toggleProjectLanShare(project.id, { enabled: wantEnable });
-      setLanStatus(nextStatus);
-      await loadData(false);
-      if (wantEnable) {
-        const url = project.isSelfHub
-          ? nextStatus.hubUrl
-          : nextStatus.items.find((i) => i.projectId === project.id)?.lanUrl;
-        notify(
-          url
-            ? `已开启「${project.name}」局域网共享：${url}`
-            : `已开启「${project.name}」局域网共享`,
-          'success'
-        );
-      } else {
-        notify(`已关闭「${project.name}」局域网共享`, 'info');
-      }
-    } catch (err: any) {
-      notify(err.message || '切换局域网共享失败', 'error');
-    }
-  }
-
-  async function handleTogglePin(project: Project) {
-    try {
-      const updated = await api.updateProject(project.id, { pinned: !project.pinned });
-      setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    } catch (err: any) {
-      notify(err.message || '更新置顶状态失败', 'error');
-    }
-  }
-
-  async function handleTrashProject(project: Project) {
-    try {
-      const trashed = await api.trashProject(project.id);
-      setProjects((prev) => prev.filter((p) => p.id !== project.id));
-      setTrashedProjects((prev) => [trashed, ...prev.filter((p) => p.id !== project.id)]);
-      loadPortMatrix();
-      loadGitOverview();
-      notify(`已将「${project.name}」放入回收站 / 隔离箱`, 'info');
-    } catch (err: any) {
-      notify(err.message || '放入回收站失败', 'error');
-    }
-  }
-
-  async function handleRestoreProject(project: Project) {
-    try {
-      const restored = await api.restoreProject(project.id);
-      setTrashedProjects((prev) => prev.filter((p) => p.id !== project.id));
-      setProjects((prev) => [restored, ...prev.filter((p) => p.id !== project.id)]);
-      loadPortMatrix();
-      loadGitOverview();
-      notify(`已恢复「${project.name}」至主面板`, 'success');
-    } catch (err: any) {
-      notify(err.message || '恢复项目失败', 'error');
-    }
-  }
-
-  async function handleRestoreAllTrashed() {
-    try {
-      const res = await api.restoreAllTrashed();
-      await loadData(true);
-      notify(`已恢复 ${res.count} 个隔离项目`, 'success');
-    } catch (err: any) {
-      notify(err.message || '全部恢复失败', 'error');
-    }
-  }
-
-  async function handleDeleteTrashedRecord(project: Project) {
-    try {
-      await api.deleteProject(project.id);
-      setTrashedProjects((prev) => prev.filter((p) => p.id !== project.id));
-      notify(`已移出「${project.name}」的记录（本地文件夹保留）`, 'info');
-    } catch (err: any) {
-      notify(err.message || '移出记录失败', 'error');
-    }
-  }
-
-  async function handleEmptyTrashRecords() {
-    try {
-      const res = await api.emptyTrashRecords();
-      setTrashedProjects([]);
-      notify(`已清空 ${res.count} 条隔离记录（本地文件夹保留）`, 'info');
-    } catch (err: any) {
-      notify(err.message || '清空失败', 'error');
-    }
-  }
-
-  async function handleRecycleDisk(project: Project) {
-    try {
-      await api.recycleProjectDisk(project.id);
-      setTrashedProjects((prev) => prev.filter((p) => p.id !== project.id));
-      notify(`已将「${project.name}」的本地目录移入 Windows 系统回收站`, 'success');
-    } catch (err: any) {
-      notify(err.message || '移入系统回收站失败', 'error');
-    }
-  }
-
-  function handleOpenAddScanRoot() {
-    setShowAddRootModal(true);
-  }
-
-  async function handleDeleteScanRoot(id: string) {
-    try {
-      const res = await api.deleteScanRoot(id);
-      setScanRoots(res.scanRoots);
-      notify('已移除该监听目录', 'info');
-    } catch (err: any) {
-      notify(err.message || '移除目录失败', 'error');
-    }
-  }
-
-  async function handleInspectRemoteNode(node: RemoteNode) {
-    setInspectingNodeId(node.id);
-    try {
-      const res = await api.inspectRemoteNode(node.id);
-      setRemoteNodes((prev) => prev.map((n) => (n.id === res.node.id ? res.node : n)));
-      const snap = res.node.lastSnapshot;
-      notify(
-        `已完成「${res.node.name}」一键检索：${snap?.projects?.length || 0} 个项目 · ${snap?.liveServices?.length || 0} 个运行中服务 · ${snap?.sessions?.length || 0} 条 AI 会话`,
-        'success'
-      );
-    } catch (err: any) {
-      await loadRemoteNodes();
-      notify(err.message || `检索「${node.name}」失败`, 'error');
-    } finally {
-      setInspectingNodeId(null);
-    }
-  }
-
-  async function handleInspectAllRemoteNodes() {
-    if (remoteNodes.length === 0) return;
-    setInspectingNodeId('all');
-    try {
-      const res = await api.inspectAllRemoteNodes();
-      setRemoteNodes(res.nodes || []);
-      const okCount = (res.results || []).filter((r) => r.ok).length;
-      const failCount = (res.results || []).length - okCount;
-      notify(
-        failCount > 0
-          ? `远程检索完成：${okCount} 台成功，${failCount} 台暂不可达`
-          : `已一键检索全部 ${okCount} 台组网电脑`,
-        okCount > 0 ? 'success' : 'error'
-      );
-    } catch (err: any) {
-      notify(err.message || '批量检索远程节点失败', 'error');
-    } finally {
-      setInspectingNodeId(null);
-    }
-  }
-
-  async function handleDeleteRemoteNode(node: RemoteNode) {
-    try {
-      const res = await api.deleteRemoteNode(node.id);
-      setRemoteNodes(res.nodes || []);
-      if (selectedMachineId === node.id) setSelectedMachineId('local');
-      notify(`已移除远程电脑「${node.name}」`, 'info');
-    } catch (err: any) {
-      notify(err.message || '移除远程电脑失败', 'error');
-    }
-  }
-
-  const activeRemoteNode = useMemo(
-    () =>
-      selectedMachineId !== 'local'
-        ? remoteNodes.find((n) => n.id === selectedMachineId) || null
-        : null,
-    [selectedMachineId, remoteNodes]
-  );
-
-  const backendCapableCount = projects.filter(
+  const backendCapableCount = data.projects.filter(
     (p) => p.backend.enabled || Boolean(p.combinedCommand)
   ).length;
 
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-[#F4F5F7] text-[#111318]">
-      {/* Left Rail */}
       <Sidebar
         activeView={activeView}
         onSelectView={(v) => {
-          setSelectedMachineId('local');
+          remote.setSelectedMachineId('local');
           setActiveView(v);
         }}
         selectedCategory={selectedCategory}
         onSelectCategory={(cat) => {
-          setSelectedMachineId('local');
+          remote.setSelectedMachineId('local');
           setSelectedCategory(cat);
         }}
-        projects={projects}
-        trashedCount={trashedProjects.length}
-        conflictCount={portMatrix?.summary.conflictPorts || 0}
-        lanShareCount={lanStatus?.activeCount || projects.filter((p) => p.lanShare?.active).length}
-        dirtyGitCount={gitOverview?.summary.dirtyRepos || 0}
-        scanRoots={scanRoots}
+        projects={data.projects}
+        trashedCount={data.trashedProjects.length}
+        conflictCount={data.portMatrix?.summary.conflictPorts || 0}
+        lanShareCount={data.lanStatus?.activeCount || data.projects.filter((p) => p.lanShare?.active).length}
+        dirtyGitCount={data.gitOverview?.summary.dirtyRepos || 0}
+        scanRoots={data.scanRoots}
         onQuickScanRoot={(p) => {
-          setSelectedMachineId('local');
+          remote.setSelectedMachineId('local');
           setScannerTargetRoot(p);
           setActiveView('scanner');
         }}
         onQuickScanAll={() => {
-          setSelectedMachineId('local');
+          remote.setSelectedMachineId('local');
           setScanAllTrigger((n) => n + 1);
           setActiveView('scanner');
         }}
-        onAddScanRoot={handleOpenAddScanRoot}
-        onDeleteScanRoot={handleDeleteScanRoot}
+        onAddScanRoot={() => setShowAddRootModal(true)}
+        onDeleteScanRoot={actions.handleDeleteScanRoot}
       />
 
-      {/* Right Main Workspace */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         <TopBar
           searchQuery={searchQuery}
           onSearchChange={(q) => {
             setSearchQuery(q);
-            if (selectedMachineId !== 'local' && q.trim()) {
-              setSelectedMachineId('local');
+            if (remote.selectedMachineId !== 'local' && q.trim()) {
+              remote.setSelectedMachineId('local');
             }
             if (
               (activeView === 'scanner' ||
@@ -663,120 +189,112 @@ export default function App() {
               setActiveView('all');
             }
           }}
-          onSyncDisk={handleSyncDisk}
-          syncingDisk={refreshingLive}
+          onSyncDisk={actions.handleSyncDisk}
+          syncingDisk={data.refreshingLive}
           onOpenScanner={() => {
-            setSelectedMachineId('local');
+            remote.setSelectedMachineId('local');
             setActiveView('scanner');
           }}
           onOpenAddModal={() => setShowAddModal(true)}
-          runningCount={runningProjects.length}
-          onStopAll={handleStopAllRunning}
+          runningCount={data.runningProjects.length}
+          onStopAll={actions.handleStopAllRunning}
           sortBy={sortBy}
           onSortChange={setSortBy}
         />
 
-        {/* Top Multi-Machine Networked Cluster Switcher Section */}
         <MachineSwitcherBar
-          localHost={localHostMeta}
-          localProjectCount={projects.length}
-          localRunningCount={runningProjects.length}
-          remoteNodes={remoteNodes}
-          selectedMachineId={selectedMachineId}
-          inspectingNodeId={inspectingNodeId}
-          onSelectMachine={(id) => setSelectedMachineId(id)}
-          onInspectNode={handleInspectRemoteNode}
-          onInspectAll={handleInspectAllRemoteNodes}
+          localHost={remote.localHostMeta}
+          localProjectCount={data.projects.length}
+          localRunningCount={data.runningProjects.length}
+          remoteNodes={remote.remoteNodes}
+          selectedMachineId={remote.selectedMachineId}
+          inspectingNodeId={remote.inspectingNodeId}
+          onSelectMachine={remote.setSelectedMachineId}
+          onInspectNode={remote.handleInspectRemoteNode}
+          onInspectAll={remote.handleInspectAllRemoteNodes}
           onOpenAddNode={() => setShowAddRemoteModal(true)}
         />
 
         <main className="flex-1 overflow-y-auto px-6 py-6">
           <div className="max-w-[1440px] mx-auto">
-            {activeRemoteNode ? (
+            {remote.activeRemoteNode ? (
               <RemoteNodeWorkspace
-                node={activeRemoteNode}
+                node={remote.activeRemoteNode}
                 inspecting={
-                  inspectingNodeId === activeRemoteNode.id || inspectingNodeId === 'all'
+                  remote.inspectingNodeId === remote.activeRemoteNode.id ||
+                  remote.inspectingNodeId === 'all'
                 }
-                onBackLocal={() => setSelectedMachineId('local')}
-                onInspect={() => handleInspectRemoteNode(activeRemoteNode)}
-                onNodeUpdated={(updated) =>
-                  setRemoteNodes((prev) =>
-                    prev.map((n) => (n.id === updated.id ? updated : n))
-                  )
-                }
-                onDeleteNode={handleDeleteRemoteNode}
+                onBackLocal={() => remote.setSelectedMachineId('local')}
+                onInspect={() => remote.handleInspectRemoteNode(remote.activeRemoteNode!)}
+                onNodeUpdated={remote.handleRemoteNodeUpdated}
+                onDeleteNode={remote.handleDeleteRemoteNode}
                 onCopyText={handleCopyText}
                 onNotify={notify}
               />
             ) : activeView === 'scanner' ? (
               <ScannerPanel
-                scanRoots={scanRoots}
+                scanRoots={data.scanRoots}
                 initialRootPath={scannerTargetRoot}
                 scanAllTrigger={scanAllTrigger}
-                onOpenAddRoot={handleOpenAddScanRoot}
-                onDeleteRoot={handleDeleteScanRoot}
+                onOpenAddRoot={() => setShowAddRootModal(true)}
+                onDeleteRoot={actions.handleDeleteScanRoot}
                 onImported={async () => {
-                  await loadData();
+                  await data.loadData();
                 }}
                 onNotify={notify}
-                onRootAdded={loadData}
+                onRootAdded={data.loadData}
               />
             ) : activeView === 'ports' ? (
               <PortManagerPanel
-                matrix={portMatrix}
-                loading={portLoading}
-                projects={projects}
-                busyTarget={busyTarget}
-                onRefresh={loadPortMatrix}
-                onProjectsChanged={loadData}
-                onStart={handleStart}
-                onStop={handleStop}
-                onOpenInspector={(p, tab = 'overview') =>
-                  setInspectorState({ projectId: p.id, tab })
-                }
+                matrix={data.portMatrix}
+                loading={data.portLoading}
+                projects={data.projects}
+                busyTarget={actions.busyTarget}
+                onRefresh={data.loadPortMatrix}
+                onProjectsChanged={data.loadData}
+                onStart={actions.handleStart}
+                onStop={actions.handleStop}
+                onOpenInspector={(p, tab = 'overview') => setInspectorState({ projectId: p.id, tab })}
                 onCopyText={handleCopyText}
                 onNotify={notify}
               />
             ) : activeView === 'lan' ? (
               <LanSharePanel
-                status={lanStatus}
-                loading={lanLoading}
-                projects={projects}
-                onRefresh={() => loadLanStatus(true)}
+                status={data.lanStatus}
+                loading={data.lanLoading}
+                projects={data.projects}
+                onRefresh={() => data.loadLanStatus(true)}
                 onStatusChanged={(next) => {
-                  setLanStatus(next);
-                  loadData(false);
+                  data.setLanStatus(next);
+                  data.loadData(false);
                 }}
                 onStartProject={(p) => {
-                  if (p.combinedCommand) handleStart(p, 'combined');
-                  else if (p.frontend.type === 'dev-server' && p.frontend.command) handleStart(p, 'frontend');
-                  else if (p.backend.enabled && p.backend.command) handleStart(p, 'backend');
+                  if (p.combinedCommand) actions.handleStart(p, 'combined');
+                  else if (p.frontend.type === 'dev-server' && p.frontend.command) actions.handleStart(p, 'frontend');
+                  else if (p.backend.enabled && p.backend.command) actions.handleStart(p, 'backend');
                 }}
                 onCopyText={handleCopyText}
                 onNotify={notify}
               />
             ) : activeView === 'git' ? (
               <GitCenterPanel
-                overview={gitOverview}
-                loading={gitLoading}
-                projects={projects}
-                onRefresh={loadGitOverview}
-                onOpenGitDrawer={(p) =>
-                  setInspectorState({ projectId: p.id, tab: 'git' })
-                }
+                overview={data.gitOverview}
+                loading={data.gitLoading}
+                projects={data.projects}
+                onRefresh={data.loadGitOverview}
+                onOpenGitDrawer={(p) => setInspectorState({ projectId: p.id, tab: 'git' })}
                 onNotify={notify}
               />
             ) : activeView === 'trash' ? (
               <TrashPanel
-                trashedProjects={trashedProjects}
-                onRestore={handleRestoreProject}
-                onRestoreAll={handleRestoreAllTrashed}
-                onDeleteRecord={handleDeleteTrashedRecord}
-                onEmptyRecords={handleEmptyTrashRecords}
-                onRecycleDisk={handleRecycleDisk}
+                trashedProjects={data.trashedProjects}
+                onRestore={actions.handleRestoreProject}
+                onRestoreAll={actions.handleRestoreAllTrashed}
+                onDeleteRecord={actions.handleDeleteTrashedRecord}
+                onEmptyRecords={actions.handleEmptyTrashRecords}
+                onRecycleDisk={actions.handleRecycleDisk}
               />
-            ) : loading ? (
+            ) : data.loading ? (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
                 {[1, 2, 3, 4, 5, 6].map((i) => (
                   <div
@@ -785,8 +303,7 @@ export default function App() {
                   />
                 ))}
               </div>
-            ) : projects.length === 0 ? (
-              /* Architectural Onboarding Empty State */
+            ) : data.projects.length === 0 ? (
               <div className="bg-white rounded-3xl border border-[#E4E7EC] p-8 md:p-12 bg-arch-grid shadow-[0_2px_12px_rgba(15,23,42,0.04)] max-w-4xl mx-auto mt-6">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EFF4FF] text-[#1D4ED8] text-[12px] font-medium mb-4">
                   <Sparkle size={14} weight="fill" />
@@ -800,17 +317,16 @@ export default function App() {
                 <p className="text-[15px] text-[#525866] leading-relaxed max-w-xl mb-8">
                   自动扫描本地 Agent 工程目录，一键识别前端页面、Vite/React 工程与 Python/Node 后端服务；支持一键启停、实时终端日志、内嵌预览和版本迭代记录。
                 </p>
-
                 <div className="flex flex-wrap items-center gap-3">
                   <button
                     onClick={() => {
-                      setScannerTargetRoot(scanRoots[0]?.path);
+                      setScannerTargetRoot(data.scanRoots[0]?.path);
                       setActiveView('scanner');
                     }}
                     className="h-11 px-6 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[14px] font-semibold inline-flex items-center gap-2 shadow-sm transition-all active:scale-[0.98] cursor-pointer"
                   >
                     <Scan size={18} weight="bold" />
-                    一键扫描 {scanRoots[0]?.label || 'Agent 目录'}
+                    一键扫描 {data.scanRoots[0]?.label || 'Agent 目录'}
                     <ArrowRight size={16} weight="bold" />
                   </button>
                   <button
@@ -821,19 +337,16 @@ export default function App() {
                     手动添加单个项目
                   </button>
                 </div>
-
-                {scanRoots[0]?.path && (
+                {data.scanRoots[0]?.path && (
                   <div className="mt-8 pt-6 border-t border-[#EEF0F4] flex items-center gap-2 text-[12px] font-mono text-[#64748B]">
                     <FolderOpen size={15} className="text-[#1D4ED8]" />
                     <span>已自动定位默认工作区：</span>
-                    <span className="text-[#111318] font-medium">{scanRoots[0].path}</span>
+                    <span className="text-[#111318] font-medium">{data.scanRoots[0].path}</span>
                   </div>
                 )}
               </div>
             ) : (
-              /* Main Project Launchpad Grid */
               <div className="space-y-6">
-                {/* Minimalist Telemetry Strip */}
                 <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-[#E4E7EC]">
                   <div>
                     <div className="flex items-center gap-2.5">
@@ -846,14 +359,14 @@ export default function App() {
                       </h1>
                       {activeView === 'running' && (
                         <button
-                          onClick={() => loadData(true)}
-                          disabled={refreshingLive}
+                          onClick={() => data.loadData(true)}
+                          disabled={data.refreshingLive}
                           className="h-8 px-3 rounded-xl bg-white hover:bg-[#F9FAFB] border border-[#D8DCE3] text-[#111318] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <ArrowClockwise
                             size={13}
                             weight="bold"
-                            className={refreshingLive ? 'animate-spin' : ''}
+                            className={data.refreshingLive ? 'animate-spin' : ''}
                           />
                           刷新探测
                         </button>
@@ -867,37 +380,28 @@ export default function App() {
                   </div>
 
                   <div className="flex items-center divide-x divide-[#E4E7EC] bg-white rounded-2xl border border-[#E4E7EC] px-2 py-2 shadow-2xs">
-                    <TelemetryItem label="已收录" value={String(projects.length)} />
+                    <TelemetryItem label="已收录" value={String(data.projects.length)} />
                     <TelemetryItem
                       label="运行中"
-                      value={String(runningProjects.length)}
-                      accent={runningProjects.length > 0 ? 'emerald' : undefined}
+                      value={String(data.runningProjects.length)}
+                      accent={data.runningProjects.length > 0 ? 'emerald' : undefined}
                       onClick={() => setActiveView(activeView === 'running' ? 'all' : 'running')}
                     />
                     <TelemetryItem label="含后端" value={String(backendCapableCount)} />
                     <TelemetryItem
                       label="端口冲突"
-                      value={String(portMatrix?.summary.conflictPorts || 0)}
-                      accent={
-                        (portMatrix?.summary.conflictPorts || 0) > 0 ? 'amber' : undefined
-                      }
+                      value={String(data.portMatrix?.summary.conflictPorts || 0)}
+                      accent={(data.portMatrix?.summary.conflictPorts || 0) > 0 ? 'amber' : undefined}
                       onClick={() => setActiveView('ports')}
                     />
-                    <TelemetryItem
-                      label="上次扫描"
-                      value={formatRelativeTime(lastScanAt)}
-                      mono={false}
-                    />
+                    <TelemetryItem label="上次扫描" value={formatRelativeTime(data.lastScanAt)} mono={false} />
                   </div>
                 </div>
 
-                {/* Project Cards Grid */}
                 {filteredProjects.length === 0 ? (
                   <div className="bg-white rounded-2xl border border-[#E4E7EC] py-16 text-center">
                     <Heartbeat size={28} className="mx-auto text-[#94A3B8] mb-2" />
-                    <div className="text-[14.5px] font-medium text-[#111318]">
-                      当前视图下没有匹配的项目
-                    </div>
+                    <div className="text-[14.5px] font-medium text-[#111318]">当前视图下没有匹配的项目</div>
                     <p className="text-[13px] text-[#64748B] mt-1">
                       可以切换筛选条件，或者点击右上角「扫描目录」发现更多 Agent 项目。
                     </p>
@@ -908,42 +412,38 @@ export default function App() {
                       <ProjectCard
                         key={project.id}
                         project={project}
-                        gitSummary={gitSummaryById.get(project.id)}
-                        conflictPorts={conflictPortsSet}
-                        busyTarget={busyTarget}
-                        onOpenInspector={(p, tab = 'overview') =>
-                          setInspectorState({ projectId: p.id, tab })
-                        }
+                        gitSummary={data.gitSummaryById.get(project.id)}
+                        conflictPorts={data.conflictPortsSet}
+                        busyTarget={actions.busyTarget}
+                        onOpenInspector={(p, tab = 'overview') => setInspectorState({ projectId: p.id, tab })}
                         onOpenBranding={(p) => setBrandingProject(p)}
                         onOpenPortManager={() => setActiveView('ports')}
-                        onToggleLanShare={handleToggleLanShare}
-                        onTogglePin={handleTogglePin}
-                        onTrash={handleTrashProject}
-                        onStart={handleStart}
-                        onStop={handleStop}
+                        onToggleLanShare={actions.handleToggleLanShare}
+                        onTogglePin={actions.handleTogglePin}
+                        onTrash={actions.handleTrashProject}
+                        onStart={actions.handleStart}
+                        onStop={actions.handleStop}
                         onOpenPreview={(p, url) => setPreviewState({ project: p, url })}
-                        onOpenFolder={(p) => handleOpenFolder(p.path)}
+                        onOpenFolder={(p) => actions.handleOpenFolder(p.path)}
                         onCopyText={handleCopyText}
                       />
                     ))}
                   </div>
                 )}
-                {/* Unmatched live OS dev/web processes in Running view */}
-                {activeView === 'running' && unmatchedProcesses.length > 0 && (
+
+                {activeView === 'running' && data.unmatchedProcesses.length > 0 && (
                   <section className="bg-white rounded-2xl border border-[#E4E7EC] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.04)] mt-6">
                     <div className="px-5 py-3.5 bg-[#FAFBFD] border-b border-[#EEF0F4] flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Terminal size={16} className="text-[#475569]" />
                         <span className="text-[13.5px] font-bold text-[#111318]">
-                          本机其他运行中的 Web / 开发进程 ({unmatchedProcesses.length})
+                          本机其他运行中的 Web / 开发进程 ({data.unmatchedProcesses.length})
                         </span>
                       </div>
-                      <span className="text-[11.5px] text-[#868C98]">
-                        未匹配到已收录项目的本机监听进程
-                      </span>
+                      <span className="text-[11.5px] text-[#868C98]">未匹配到已收录项目的本机监听进程</span>
                     </div>
                     <div className="divide-y divide-[#EEF0F4]">
-                      {unmatchedProcesses.map((proc) => (
+                      {data.unmatchedProcesses.map((proc) => (
                         <div
                           key={proc.pid}
                           className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[#FAFBFD]"
@@ -954,21 +454,13 @@ export default function App() {
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                                 {proc.ports.map((p) => `:${p}`).join(', ')}
                               </span>
-                              <span className="text-[12.5px] font-semibold text-[#111318] font-mono">
-                                {proc.name}
-                              </span>
-                              <span className="text-[11px] font-mono text-[#868C98]">
-                                PID {proc.pid}
-                              </span>
+                              <span className="text-[12.5px] font-semibold text-[#111318] font-mono">{proc.name}</span>
+                              <span className="text-[11px] font-mono text-[#868C98]">PID {proc.pid}</span>
                             </div>
-                            <div
-                              className="text-[11.5px] font-mono text-[#64748B] truncate"
-                              title={proc.commandLine}
-                            >
+                            <div className="text-[11.5px] font-mono text-[#64748B] truncate" title={proc.commandLine}>
                               {proc.commandLine || '(无命令行参数)'}
                             </div>
                           </div>
-
                           <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               onClick={() => window.open(proc.url, '_blank', 'noopener,noreferrer')}
@@ -983,7 +475,7 @@ export default function App() {
                                 try {
                                   await api.killExternalPid(proc.pid);
                                   notify(`已结束进程 PID ${proc.pid}`, 'info');
-                                  await loadData(true);
+                                  await data.loadData(true);
                                 } catch (err: any) {
                                   notify(err.message || '结束进程失败', 'error');
                                 }
@@ -1005,45 +497,42 @@ export default function App() {
         </main>
       </div>
 
-      {/* Inspector Slide-Over Drawer */}
       <AnimatePresence>
         {activeInspectorProject && inspectorState && (
           <ProjectDrawer
             project={activeInspectorProject}
             initialTab={inspectorState.tab}
             logs={
-              logsByProject[activeInspectorProject.id] || {
+              data.logsByProject[activeInspectorProject.id] || {
                 frontend: [],
                 backend: [],
                 combined: [],
               }
             }
-            busyTarget={busyTarget}
+            busyTarget={actions.busyTarget}
             onClose={() => setInspectorState(null)}
             onProjectUpdated={(updated) => {
-              setProjects((prev) =>
-                prev.map((p) => (p.id === updated.id ? updated : p))
-              );
-              loadPortMatrix();
+              data.setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+              data.loadPortMatrix();
             }}
             onProjectTrashed={(trashed) => {
-              setProjects((prev) => prev.filter((p) => p.id !== trashed.id));
-              setTrashedProjects((prev) => [trashed, ...prev.filter((p) => p.id !== trashed.id)]);
-              loadPortMatrix();
-              loadGitOverview();
+              data.setProjects((prev) => prev.filter((p) => p.id !== trashed.id));
+              data.setTrashedProjects((prev) => [trashed, ...prev.filter((p) => p.id !== trashed.id)]);
+              data.loadPortMatrix();
+              data.loadGitOverview();
             }}
             onProjectDeleted={(id) => {
-              setProjects((prev) => prev.filter((p) => p.id !== id));
-              loadPortMatrix();
-              loadGitOverview();
+              data.setProjects((prev) => prev.filter((p) => p.id !== id));
+              data.loadPortMatrix();
+              data.loadGitOverview();
             }}
-            onGitChanged={loadGitOverview}
-            onStart={handleStart}
-            onStop={handleStop}
-            onRestart={handleRestart}
+            onGitChanged={data.loadGitOverview}
+            onStart={actions.handleStart}
+            onStop={actions.handleStop}
+            onRestart={actions.handleRestart}
             onClearLogs={async (pid) => {
               await api.clearLogs(pid);
-              setLogsByProject((prev) => ({
+              data.setLogsByProject((prev) => ({
                 ...prev,
                 [pid]: { frontend: [], backend: [], combined: [] },
               }));
@@ -1055,24 +544,22 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Manual Add Project Modal */}
       {showAddModal && (
         <AddProjectModal
           onClose={() => setShowAddModal(false)}
           onCreated={(created) => {
-            setProjects((prev) => [created, ...prev]);
+            data.setProjects((prev) => [created, ...prev]);
             setActiveView('all');
           }}
           onNotify={notify}
         />
       )}
 
-      {/* Add Agent Scan Root Modal */}
       {showAddRootModal && (
         <AddScanRootModal
           onClose={() => setShowAddRootModal(false)}
           onAdded={async (root, scanNow) => {
-            await loadData();
+            await data.loadData();
             notify(`已添加监听目录「${root.label}」`, 'success');
             if (scanNow) {
               setScannerTargetRoot(root.path);
@@ -1083,41 +570,27 @@ export default function App() {
         />
       )}
 
-      {/* Frontend Branding (Favicon & Webpage Title) Modal */}
       {brandingProject && (
         <BrandingModal
           project={brandingProject}
           onClose={() => setBrandingProject(null)}
           onUpdated={(updated) => {
-            setProjects((prev) =>
-              prev.map((p) => (p.id === updated.id ? updated : p))
-            );
-            loadGitOverview();
-            loadPortMatrix();
+            data.setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+            data.loadGitOverview();
+            data.loadPortMatrix();
           }}
           onNotify={notify}
         />
       )}
 
-      {/* Add Remote Networked Computer Modal */}
       {showAddRemoteModal && (
         <AddRemoteNodeModal
           onClose={() => setShowAddRemoteModal(false)}
-          onAdded={(added, autoInspect) => {
-            setRemoteNodes((prev) => {
-              const exists = prev.some((n) => n.id === added.id);
-              return exists ? prev.map((n) => (n.id === added.id ? added : n)) : [...prev, added];
-            });
-            setSelectedMachineId(added.id);
-            if (autoInspect) {
-              handleInspectRemoteNode(added);
-            }
-          }}
+          onAdded={remote.handleRemoteNodeAdded}
           onNotify={notify}
         />
       )}
 
-      {/* Embedded Live Preview Modal */}
       {previewState && (
         <PreviewModal
           project={previewState.project}
@@ -1126,11 +599,7 @@ export default function App() {
         />
       )}
 
-      {/* Toast Stack */}
-      <ToastStack
-        toasts={toasts}
-        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
-      />
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }
@@ -1149,10 +618,7 @@ function TelemetryItem({
   onClick?: () => void;
 }) {
   return (
-    <div
-      onClick={onClick}
-      className={`px-4 py-0.5 ${onClick ? 'cursor-pointer hover:opacity-80' : ''}`}
-    >
+    <div onClick={onClick} className={`px-4 py-0.5 ${onClick ? 'cursor-pointer hover:opacity-80' : ''}`}>
       <div className="text-[11px] text-[#868C98] leading-tight">{label}</div>
       <div
         className={`text-[15px] font-bold leading-tight mt-0.5 ${mono ? 'font-mono' : ''} ${

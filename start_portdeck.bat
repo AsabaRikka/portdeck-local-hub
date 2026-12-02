@@ -6,8 +6,8 @@ echo ==========================================
 echo   Portdeck Local Hub - Starting...
 echo ==========================================
 
-rem Safely stop only an existing Portdeck node process listening on port 4160
-powershell -NoProfile -Command "$pids = Get-NetTCPConnection -LocalPort 4160 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; foreach ($id in $pids) { $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $id) -ErrorAction SilentlyContinue; if ($p -and $p.Name -eq 'node.exe' -and $p.CommandLine -match 'server[/\\]index\.js') { Write-Host ('[0/2] Stopping existing Portdeck (PID ' + $id + ')...'); Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }"
+rem Safely stop ONLY an existing Portdeck node.exe process listening on port 4160
+powershell -NoProfile -Command "$ids = @(Get-NetTCPConnection -LocalPort 4160 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique); foreach ($id in $ids) { $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $id) -ErrorAction SilentlyContinue; if ($p -and $p.Name -eq 'node.exe' -and $p.CommandLine -match 'server[/\\]index\.js') { Write-Host ('[0/2] Stopping existing Portdeck (PID ' + $id + ')...'); Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }; exit 0"
 
 if not exist "dist\index.html" (
   echo [1/2] First launch: building frontend bundle...

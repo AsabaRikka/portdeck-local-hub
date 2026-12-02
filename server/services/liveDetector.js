@@ -209,12 +209,26 @@ function extractDistinctiveScriptTokens(project) {
   return Array.from(tokens);
 }
 
-function isFrontendProcess(proc, project) {
+function isExplicitFrontendDevServer(proc) {
   const cmd = normalizeCmd(proc.CommandLine);
-  if (/\b(vite|next|nuxt|webpack|parcel|astro|svelte-kit|react-scripts)\b/.test(cmd)) {
+  return /\b(vite|next|nuxt|webpack|parcel|astro|svelte-kit|react-scripts)\b/.test(cmd);
+}
+
+function isLikelyBackendScript(proc) {
+  const cmd = normalizeCmd(proc.CommandLine);
+  return /(?:^|[\s"'/])(?:server\/index|server\/server|server\/app|backend\/|api\/|hub\.py|server\.py|app\.py|main\.py|uvicorn)/i.test(
+    cmd
+  );
+}
+
+function isFrontendProcess(proc, project) {
+  if (isExplicitFrontendDevServer(proc)) {
     return true;
   }
   if (project.frontend?.type === 'integrated') {
+    return false;
+  }
+  if (isLikelyBackendScript(proc) && project.backend?.enabled) {
     return false;
   }
   if (project.frontend?.type === 'dev-server' && !project.backend?.enabled) {
@@ -332,7 +346,7 @@ class LiveProcessDetector {
     }
 
     const claimedPorts = new Set();
-    const assignedProcs = new Map(); // pid -> projMeta
+    const assignedProcs = new Map(); // pid -> { pm, strength: 'strong' | 'port' }
     const strongMatchedProjectIds = new Set();
 
     // Pass 1: Exact project path present in CommandLine (100% accurate even on shared ports like :5173)
@@ -347,7 +361,7 @@ class LiveProcessDetector {
           proc.normCmd.includes(`${pm.normPath}"`) ||
           proc.normCmd.endsWith(pm.normPath)
         ) {
-          assignedProcs.set(proc.pid, pm);
+          assignedProcs.set(proc.pid, { pm, strength: 'strong' });
           strongMatchedProjectIds.add(pm.project.id);
           proc.ports.forEach((pt) => claimedPorts.add(pt));
           break;
@@ -355,20 +369,19 @@ class LiveProcessDetector {
       }
     }
 
-    // Update project 63 style sibling match: if an unmatched process shares the same parent PID
-    // as a Pass-1 matched process (e.g. concurrently spawning vite + server/index.mjs), inherit the project
+    // Sibling match: if an unmatched process shares the same parent PID as a Pass-1 matched process
     const ppidToOwner = new Map();
     for (const proc of osProcs) {
-      const owner = assignedProcs.get(proc.pid);
-      if (owner && proc.ppid) {
-        if (!ppidToOwner.has(proc.ppid)) ppidToOwner.set(proc.ppid, owner);
+      const assigned = assignedProcs.get(proc.pid);
+      if (assigned && proc.ppid) {
+        if (!ppidToOwner.has(proc.ppid)) ppidToOwner.set(proc.ppid, assigned.pm);
       }
     }
     for (const proc of osProcs) {
       if (managedPids.has(proc.pid) || assignedProcs.has(proc.pid)) continue;
       if (proc.ppid && ppidToOwner.has(proc.ppid)) {
         const owner = ppidToOwner.get(proc.ppid);
-        assignedProcs.set(proc.pid, owner);
+        assignedProcs.set(proc.pid, { pm: owner, strength: 'strong' });
         strongMatchedProjectIds.add(owner.project.id);
         proc.ports.forEach((pt) => claimedPorts.add(pt));
       }
@@ -381,7 +394,7 @@ class LiveProcessDetector {
       if (SYSTEM_PROC_IGNORE.test(proc.CommandLine)) continue;
       for (const [tok, owners] of tokenOwners.entries()) {
         if (owners.length === 1 && proc.normCmd.includes(tok)) {
-          assignedProcs.set(proc.pid, owners[0]);
+          assignedProcs.set(proc.pid, { pm: owners[0], strength: 'strong' });
           strongMatchedProjectIds.add(owners[0].project.id);
           proc.ports.forEach((pt) => claimedPorts.add(pt));
           break;
@@ -398,11 +411,9 @@ class LiveProcessDetector {
         const owners = portOwners.get(port) || [];
         if (owners.length === 1) {
           const owner = owners[0];
-          // Don't attach a random port-only process to an integrated project already strongly matched on another port
           if (strongMatchedProjectIds.has(owner.project.id) && owner.project.frontend?.type === 'integrated') {
             continue;
           }
-          // Verify runtime family compatibility (node vs python) to avoid false matches
           const pName = proc.name.toLowerCase();
           const allCmds = `${owner.project.frontend?.command || ''} ${owner.project.backend?.command || ''} ${owner.project.combinedCommand || ''}`.toLowerCase();
           const expectsPython = owner.project.category === 'python-web' || allCmds.includes('python') || allCmds.includes('uv ');
@@ -413,7 +424,7 @@ class LiveProcessDetector {
             (!pName.includes('python') && !pName.includes('node'));
 
           if (runtimeCompatible) {
-            assignedProcs.set(proc.pid, owner);
+            assignedProcs.set(proc.pid, { pm: owner, strength: 'port' });
             claimedPorts.add(port);
             break;
           }
@@ -425,8 +436,8 @@ class LiveProcessDetector {
     const unmatchedProcesses = [];
     for (const proc of osProcs) {
       if (managedPids.has(proc.pid)) continue;
-      const pm = assignedProcs.get(proc.pid);
-      if (!pm) {
+      const assigned = assignedProcs.get(proc.pid);
+      if (!assigned) {
         if (!SYSTEM_PROC_IGNORE.test(proc.CommandLine)) {
           unmatchedProcesses.push({
             pid: proc.pid,
@@ -438,12 +449,14 @@ class LiveProcessDetector {
         }
         continue;
       }
+      const { pm, strength } = assigned;
       const pid = pm.project.id;
       if (!matchesByProject.has(pid)) matchesByProject.set(pid, {});
       const entry = matchesByProject.get(pid);
 
       const primaryPort = proc.ports[0];
       const primaryHost = proc.portHosts?.get(primaryPort) || '127.0.0.1';
+      const explicitFe = isExplicitFrontendDevServer(proc);
       const info = {
         status: 'running',
         pid: proc.pid,
@@ -453,14 +466,14 @@ class LiveProcessDetector {
         detectedHost: primaryHost,
         exitCode: null,
         external: true,
+        matchStrength: strength,
+        isExplicitFrontend: explicitFe,
         processName: proc.name,
         commandLine: proc.CommandLine,
       };
 
       const isIntegratedSinglePort = pm.project.frontend?.type === 'integrated';
       if (isIntegratedSinglePort) {
-        // For single-gateway integrated apps (e.g. Harness Hub :8788 spawning internal studio API on :61422),
-        // prefer the configured main gateway port as `backend` and don't let internal helper ports hijack `frontend`.
         const matchesMainPort = Boolean(pm.bePort && proc.ports.includes(pm.bePort));
         if (!entry.backend || matchesMainPort) {
           entry.backend = info;
@@ -469,9 +482,17 @@ class LiveProcessDetector {
         const isFe = isFrontendProcess(proc, pm.project);
         const isDevServerFullstack =
           pm.project.frontend?.type === 'dev-server' && Boolean(pm.project.backend?.enabled);
-        if (isFe && !entry.frontend) {
+        if (explicitFe) {
+          // Real Vite/Next/Webpack frontend server always takes priority for `frontend`
+          if (!entry.frontend || !entry.frontend.isExplicitFrontend || strength === 'strong') {
+            entry.frontend = info;
+          }
+        } else if (isFe && !entry.frontend) {
           entry.frontend = info;
-        } else if (!entry.backend) {
+        } else if (
+          !entry.backend ||
+          (pm.bePort && proc.ports.includes(pm.bePort) && entry.backend.detectedPort !== pm.bePort)
+        ) {
           entry.backend = info;
         } else if (!entry.frontend && !isDevServerFullstack) {
           entry.frontend = info;

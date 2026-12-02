@@ -1,9 +1,38 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { readStore, writeStore, normalizePath } from '../core/store.js';
 import { inspectProjectDirectory } from './scanner/index.js';
+import { detectViteConfigPort } from './scanner/detectors.js';
 
 let lastAutoReconcileAt = 0;
 const AUTO_RECONCILE_TTL_MS = 5000;
+
+const WATCHED_CONFIG_FILES = [
+  'package.json',
+  'vite.config.ts',
+  'vite.config.js',
+  'vite.config.mjs',
+  'next.config.mjs',
+  'next.config.js',
+  'next.config.ts',
+  'server/index.js',
+  'server/index.mjs',
+  'server/index.ts',
+  'server/server.js',
+  'server/server.mjs',
+  'server.js',
+  'server.mjs',
+  'backend/index.js',
+  'backend/index.mjs',
+  'hub.py',
+  'server.py',
+  'app.py',
+  'main.py',
+  'web.py',
+  'launch_studio.py',
+  'launch_dashboard.py',
+  'start.py',
+];
 
 function isDirectoryEmptyOrMissing(dirPath) {
   if (!dirPath) return { gone: true, reason: 'missing-path' };
@@ -14,7 +43,29 @@ function isDirectoryEmptyOrMissing(dirPath) {
     const entries = fs.readdirSync(dirPath);
     const meaningful = entries.filter((name) => !name.startsWith('.'));
     if (meaningful.length === 0) return { gone: true, reason: 'emptied' };
-    return { gone: false, mtimeMs: stat.mtimeMs };
+
+    // On Windows, editing a file inside a folder does NOT update the folder's mtime.
+    // Check key config/entry files so port/script edits trigger automatic sync.
+    let maxMtimeMs = stat.mtimeMs;
+    for (const rel of WATCHED_CONFIG_FILES) {
+      try {
+        const fp = path.join(dirPath, rel);
+        if (fs.existsSync(fp)) {
+          const fst = fs.statSync(fp);
+          if (fst.mtimeMs > maxMtimeMs) maxMtimeMs = fst.mtimeMs;
+        }
+      } catch {}
+    }
+    for (const name of meaningful) {
+      if (/\.(?:bat|cmd)$/i.test(name)) {
+        try {
+          const fst = fs.statSync(path.join(dirPath, name));
+          if (fst.mtimeMs > maxMtimeMs) maxMtimeMs = fst.mtimeMs;
+        } catch {}
+      }
+    }
+
+    return { gone: false, mtimeMs: maxMtimeMs, rootMtimeMs: stat.mtimeMs };
   } catch {
     return { gone: true, reason: 'inaccessible' };
   }
@@ -23,7 +74,7 @@ function isDirectoryEmptyOrMissing(dirPath) {
 /**
  * Reconcile projects.json with the real filesystem state:
  * 1. Remove projects whose directory was deleted or completely emptied (e.g. merged away).
- * 2. Refresh metadata / ports / commands when a project's directory was modified/merged on disk.
+ * 2. Refresh metadata / ports / commands when a project's config or entry files were modified on disk.
  * 3. Auto-restore previously trashed projects if their folder was actively rebuilt/merged AFTER trashedAt.
  */
 export function reconcileStoreWithDisk(hubRootDir = '', options = {}) {
@@ -64,7 +115,6 @@ export function reconcileStoreWithDisk(hubRootDir = '', options = {}) {
       continue;
     }
 
-    // Check if directory was updated since last sync or since trashedAt
     const trashedMs = p.trashedAt ? Date.parse(p.trashedAt) || 0 : 0;
     const syncedMs = p.diskSyncedAt ? Date.parse(p.diskSyncedAt) || 0 : Date.parse(p.updatedAt || '') || 0;
     const modifiedAfterTrash = Boolean(p.trashed && trashedMs > 0 && check.mtimeMs > trashedMs + 5000);
@@ -72,18 +122,14 @@ export function reconcileStoreWithDisk(hubRootDir = '', options = {}) {
 
     let current = p;
 
-    // Inspect when active & (forced or modified on disk), OR when trashed & modified after trash
     const shouldInspect = (!p.trashed && (force || modifiedSinceSync)) || modifiedAfterTrash;
     if (shouldInspect) {
       const det = inspectProjectDirectory(p.path, p.folderName);
 
-      // If an active project was stripped of all web entry files (not even static HTML or server script),
-      // treat it as removed only if it has no remaining runnable files at all.
       if (det) {
         const changes = [];
         const patch = {};
 
-        // Auto-restore a previously trashed project if its directory was genuinely rebuilt/merged after trashing
         if (modifiedAfterTrash) {
           const meaningfulChange =
             det.name !== p.name ||
@@ -97,7 +143,6 @@ export function reconcileStoreWithDisk(hubRootDir = '', options = {}) {
           }
         }
 
-        // Only sync metadata for active projects (or projects being restored right now)
         const willBeActive = patch.trashed === false || !p.trashed;
         const allowTechSync = force || modifiedSinceSync || modifiedAfterTrash;
         if (willBeActive) {
@@ -118,19 +163,20 @@ export function reconcileStoreWithDisk(hubRootDir = '', options = {}) {
             changes.push('stack');
           }
 
-          // Sync backend port & command when disk config changed (e.g. project 63 merged Curio -> :3001, project 58 -> :8788)
+          // Sync backend port & command when disk config changed
           const nextBackend = { ...(p.backend || {}) };
           let backendChanged = false;
-          if (det.backend?.enabled && det.backend.command && det.backend.command !== p.backend?.command && (modifiedSinceSync || modifiedAfterTrash)) {
+          if (det.backend?.enabled && det.backend.command && det.backend.command !== p.backend?.command && allowTechSync) {
             nextBackend.enabled = true;
             nextBackend.command = det.backend.command;
             backendChanged = true;
           }
-          if (det.backend?.enabled && det.backend.port && det.backend.port !== p.backend?.port && (modifiedSinceSync || modifiedAfterTrash)) {
-            // Avoid accidentally moving a project onto Portdeck's own port
+          if (det.backend?.enabled && det.backend.port && det.backend.port !== p.backend?.port && allowTechSync) {
             if (det.backend.port !== hubPort) {
               nextBackend.port = det.backend.port;
-              if (det.backend.healthUrl) nextBackend.healthUrl = det.backend.healthUrl;
+              if (det.backend.healthUrl || !nextBackend.healthUrl || /^https?:\/\/(?:localhost|127\.0\.0\.1):\d+/.test(nextBackend.healthUrl)) {
+                nextBackend.healthUrl = det.backend.healthUrl || `http://localhost:${det.backend.port}`;
+              }
               backendChanged = true;
             }
           }
@@ -139,16 +185,38 @@ export function reconcileStoreWithDisk(hubRootDir = '', options = {}) {
             changes.push('backend');
           }
 
-          // Sync integrated single-port frontend with backend port & entryFile
+          // Sync frontend port & entryFile:
+          // - Always sync `integrated` single-port apps when disk port changes
+          // - For `dev-server` apps, only sync when the config file was actually modified on disk
+          //   AND explicitly declares a port (so conflict-resolved ports like 5176/5177 aren't clobbered by default 5173)
           const nextFrontend = { ...(p.frontend || {}) };
           let frontendChanged = false;
-          if (det.frontend?.type === 'integrated' && det.frontend.port && det.frontend.port !== p.frontend?.port && allowTechSync) {
-            if (det.frontend.port !== hubPort) {
+          const explicitDevPort =
+            det.frontend?.type === 'dev-server' ? detectViteConfigPort(p.path)?.vitePort || null : null;
+          const shouldSyncFrontendPort =
+            det.frontend?.type === 'integrated'
+              ? Boolean(det.frontend.port && allowTechSync)
+              : Boolean(explicitDevPort && (modifiedSinceSync || modifiedAfterTrash));
+          const targetFrontendPort =
+            det.frontend?.type === 'integrated' ? det.frontend.port : explicitDevPort;
+
+          if (
+            shouldSyncFrontendPort &&
+            targetFrontendPort &&
+            targetFrontendPort !== p.frontend?.port &&
+            targetFrontendPort !== hubPort
+          ) {
+            if (det.frontend.type === 'integrated') {
               nextFrontend.type = 'integrated';
-              nextFrontend.port = det.frontend.port;
-              nextFrontend.url = det.frontend.url || `http://localhost:${det.frontend.port}`;
-              frontendChanged = true;
             }
+            nextFrontend.port = targetFrontendPort;
+            if (
+              det.frontend.type === 'integrated' ||
+              (nextFrontend.url && /^https?:\/\/(?:localhost|127\.0\.0\.1):\d+/.test(nextFrontend.url))
+            ) {
+              nextFrontend.url = det.frontend.url || `http://localhost:${targetFrontendPort}`;
+            }
+            frontendChanged = true;
           }
           if (det.frontend?.entryFile && det.frontend.entryFile !== p.frontend?.entryFile && allowTechSync) {
             nextFrontend.entryFile = det.frontend.entryFile;
@@ -178,7 +246,6 @@ export function reconcileStoreWithDisk(hubRootDir = '', options = {}) {
             updated.push({ id: p.id, name: current.name, folderName: p.folderName, fields: changes });
           }
         } else if (!p.trashed && modifiedSinceSync) {
-          // Stamp diskSyncedAt so we don't re-inspect unchanged dirs every 5s
           current = { ...p, diskSyncedAt: new Date().toISOString() };
           dirty = true;
         }
@@ -194,9 +261,94 @@ export function reconcileStoreWithDisk(hubRootDir = '', options = {}) {
   }
 
   return {
-    changed: removed.length > 0 || restored.length > 0 || updated.length > 0,
+    changed: dirty,
     removed,
     restored,
     updated,
   };
+}
+
+/**
+ * Auto-sync live OS-detected ports back into projects.json when a strong-matched process
+ * (exact path or distinctive script match) is actively listening on a different port than configured.
+ */
+export function reconcileLivePortsToStore(matchesByProject, hubRootDir = '', hubPort = 4160) {
+  if (!matchesByProject || matchesByProject.size === 0) {
+    return { changed: false, updated: [] };
+  }
+
+  const store = readStore();
+  const normHub = hubRootDir ? normalizePath(hubRootDir) : '';
+  const updated = [];
+  let dirty = false;
+
+  const nextProjects = store.projects.map((p) => {
+    if (p.trashed) return p;
+    if (normHub && normalizePath(p.path) === normHub) return p;
+
+    const match = matchesByProject.get(p.id);
+    if (!match) return p;
+
+    const nextFrontend = { ...(p.frontend || {}) };
+    const nextBackend = { ...(p.backend || {}) };
+    const fields = [];
+
+    // Sync frontend port when a strong-matched frontend dev server is listening on a new port
+    const liveFe = match.frontend;
+    if (
+      liveFe &&
+      liveFe.matchStrength === 'strong' &&
+      liveFe.detectedPort &&
+      liveFe.detectedPort !== hubPort &&
+      p.frontend?.type !== 'static-html' &&
+      Number(p.frontend?.port) !== Number(liveFe.detectedPort)
+    ) {
+      nextFrontend.port = Number(liveFe.detectedPort);
+      if (nextFrontend.url && /^https?:\/\/(?:localhost|127\.0\.0\.1):\d+/.test(nextFrontend.url)) {
+        nextFrontend.url = nextFrontend.url.replace(/:\d+/, `:${liveFe.detectedPort}`);
+      } else if (p.frontend?.type === 'integrated') {
+        nextFrontend.url = `http://localhost:${liveFe.detectedPort}`;
+      }
+      fields.push('frontendPort');
+    }
+
+    // Sync backend port (and integrated frontend port) when a strong-matched backend process is on a new port
+    const liveBe = match.backend;
+    if (
+      liveBe &&
+      liveBe.matchStrength === 'strong' &&
+      liveBe.detectedPort &&
+      liveBe.detectedPort !== hubPort &&
+      p.backend?.enabled &&
+      Number(p.backend?.port) !== Number(liveBe.detectedPort)
+    ) {
+      nextBackend.port = Number(liveBe.detectedPort);
+      if (!nextBackend.healthUrl || /^https?:\/\/(?:localhost|127\.0\.0\.1):\d+/.test(nextBackend.healthUrl)) {
+        nextBackend.healthUrl = `http://localhost:${liveBe.detectedPort}`;
+      }
+      if (p.frontend?.type === 'integrated') {
+        nextFrontend.port = Number(liveBe.detectedPort);
+        nextFrontend.url = `http://localhost:${liveBe.detectedPort}`;
+      }
+      fields.push('backendPort');
+    }
+
+    if (fields.length === 0) return p;
+
+    dirty = true;
+    updated.push({ id: p.id, name: p.name, folderName: p.folderName, fields });
+    return {
+      ...p,
+      frontend: nextFrontend,
+      backend: nextBackend,
+      updatedAt: new Date().toISOString(),
+    };
+  });
+
+  if (dirty) {
+    store.projects = nextProjects;
+    writeStore(store);
+  }
+
+  return { changed: dirty, updated };
 }

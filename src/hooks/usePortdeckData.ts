@@ -148,6 +148,7 @@ export function usePortdeckData({
           setUnmatchedProcesses(data.unmatchedProcesses || []);
           loadPortMatrix();
           loadGitOverview();
+          loadLanStatus(false);
         })
         .catch(() => {});
     };
@@ -158,7 +159,7 @@ export function usePortdeckData({
     return () => {
       es.close();
     };
-  }, [loadPortMatrix, loadGitOverview]);
+  }, [loadPortMatrix, loadGitOverview, loadLanStatus]);
 
   const gitSummaryById = useMemo(() => {
     const map = new Map<string, GitOverview['items'][number]>();

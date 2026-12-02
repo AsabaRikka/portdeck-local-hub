@@ -223,6 +223,13 @@ class ProcessManager extends EventEmitter {
       ? `${extraPaths.join(path.delimiter)}${path.delimiter}${process.env.PATH || ''}`
       : process.env.PATH;
 
+    // For combined fullstack commands (e.g. concurrently "node server/index.mjs" "vite"),
+    // NEVER inject frontend.port into PORT, otherwise the backend Express server hijacks the frontend port!
+    const envPort =
+      target === 'combined'
+        ? project.backend?.port || null
+        : fallbackPort;
+
     const child = spawn(command, {
       cwd,
       shell: true,
@@ -230,7 +237,10 @@ class ProcessManager extends EventEmitter {
       env: {
         ...process.env,
         PATH: mergedPath,
-        ...(fallbackPort ? { PORT: String(fallbackPort) } : {}),
+        ...(envPort ? { PORT: String(envPort) } : {}),
+        ...(target === 'combined' && project.backend?.port
+          ? { API_PORT: String(project.backend.port) }
+          : {}),
         FORCE_COLOR: '0',
         PYTHONUNBUFFERED: '1',
         PYTHONIOENCODING: 'utf-8',

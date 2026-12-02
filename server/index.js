@@ -5,7 +5,7 @@ import path from 'node:path';
 import { ROOT_DIR, getProjects } from './core/store.js';
 import { broadcast, getSseClientCount } from './core/eventBus.js';
 import { PORT, setLastExternalMatches, restoreSavedLanShares } from './core/runtimeContext.js';
-import { reconcileStoreWithDisk } from './services/reconciler.js';
+import { reconcileStoreWithDisk, reconcileLivePortsToStore } from './services/reconciler.js';
 import { processManager } from './services/processManager.js';
 import { liveDetector } from './services/liveDetector.js';
 import { lanShareManager } from './services/lanShareManager.js';
@@ -68,6 +68,11 @@ const liveWatchTimer = setInterval(async () => {
       true,
       ROOT_DIR
     );
+    const livePortSync = reconcileLivePortsToStore(matchesByProject, ROOT_DIR, PORT);
+    if (livePortSync.changed) {
+      syncReport.changed = true;
+      syncReport.updated = [...(syncReport.updated || []), ...livePortSync.updated];
+    }
     setLastExternalMatches(matchesByProject);
     const sigParts = [];
     for (const [pid, m] of matchesByProject.entries()) {

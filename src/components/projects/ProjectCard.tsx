@@ -136,7 +136,8 @@ export function ProjectCard({
     project.frontend.type === 'static-html' ||
     project.frontend.type === 'external' ||
     isFrontendRunning ||
-    (project.frontend.type === 'integrated' && isBackendRunning);
+    (project.frontend.type === 'integrated' && isBackendRunning) ||
+    (rt.backend.status === 'running' && Boolean(rt.backend.liveTitle));
 
   const hasSeparateBackend = project.backend.enabled && Boolean(project.backend.command);
   const hasFrontendDevServer =

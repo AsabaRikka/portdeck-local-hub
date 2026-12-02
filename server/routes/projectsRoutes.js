@@ -24,7 +24,7 @@ import {
   resolveActiveLanIp,
   enrichProject,
 } from '../core/runtimeContext.js';
-import { reconcileStoreWithDisk } from '../services/reconciler.js';
+import { reconcileStoreWithDisk, reconcileLivePortsToStore } from '../services/reconciler.js';
 import { processManager } from '../services/processManager.js';
 import { liveDetector } from '../services/liveDetector.js';
 
@@ -32,9 +32,8 @@ export function registerProjectsRoutes(app) {
   app.get('/api/projects', async (req, res) => {
     const force = req.query.refresh === '1';
     const syncReport = reconcileStoreWithDisk(ROOT_DIR, { force, hubPort: PORT });
-    const store = readStore();
-    const activeProjects = store.projects.filter((p) => !p.trashed);
-    const trashedProjects = store.projects.filter((p) => Boolean(p.trashed));
+    let store = readStore();
+    let activeProjects = store.projects.filter((p) => !p.trashed);
     const { matchesByProject, unmatchedProcesses } = await liveDetector.detectForProjects(
       activeProjects,
       processManager.getManagedPids(),
@@ -42,6 +41,14 @@ export function registerProjectsRoutes(app) {
       force,
       ROOT_DIR
     );
+    const livePortSync = reconcileLivePortsToStore(matchesByProject, ROOT_DIR, PORT);
+    if (livePortSync.changed) {
+      store = readStore();
+      activeProjects = store.projects.filter((p) => !p.trashed);
+      syncReport.changed = true;
+      syncReport.updated = [...(syncReport.updated || []), ...livePortSync.updated];
+    }
+    const trashedProjects = store.projects.filter((p) => Boolean(p.trashed));
     setLastExternalMatches(matchesByProject);
     const netInfo = resolveActiveLanIp();
     res.json({
@@ -57,9 +64,8 @@ export function registerProjectsRoutes(app) {
   app.post('/api/projects/sync', async (_req, res) => {
     try {
       const syncReport = reconcileStoreWithDisk(ROOT_DIR, { force: true, hubPort: PORT });
-      const store = readStore();
-      const activeProjects = store.projects.filter((p) => !p.trashed);
-      const trashedProjects = store.projects.filter((p) => Boolean(p.trashed));
+      let store = readStore();
+      let activeProjects = store.projects.filter((p) => !p.trashed);
       const { matchesByProject, unmatchedProcesses } = await liveDetector.detectForProjects(
         activeProjects,
         processManager.getManagedPids(),
@@ -67,6 +73,14 @@ export function registerProjectsRoutes(app) {
         true,
         ROOT_DIR
       );
+      const livePortSync = reconcileLivePortsToStore(matchesByProject, ROOT_DIR, PORT);
+      if (livePortSync.changed) {
+        store = readStore();
+        activeProjects = store.projects.filter((p) => !p.trashed);
+        syncReport.changed = true;
+        syncReport.updated = [...(syncReport.updated || []), ...livePortSync.updated];
+      }
+      const trashedProjects = store.projects.filter((p) => Boolean(p.trashed));
       setLastExternalMatches(matchesByProject);
       const netInfo = resolveActiveLanIp();
       if (syncReport.changed) {

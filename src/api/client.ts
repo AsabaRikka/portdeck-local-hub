@@ -39,6 +39,11 @@ export function resolveFrontendUrl(project: Project): string | null {
     return null;
   }
 
+  // Fullstack project whose backend directly serves built dist/ HTML when Vite dev server is stopped
+  if (runtime.backend.status === 'running' && runtime.backend.detectedUrl && runtime.backend.liveTitle) {
+    return normalizeLocalUrl(runtime.backend.detectedUrl);
+  }
+
   if (frontend.type === 'static-html') {
     const entry = (frontend.entryFile || 'index.html').replace(/^\/+/, '');
     const encodedPath = entry

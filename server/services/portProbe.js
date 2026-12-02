@@ -99,22 +99,29 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
   for (const p of projects) {
     // Portdeck itself is rendered as the dedicated system node on hubPort; never bind it to user pools
     if (normHubRoot && normalizePath(p.path) === normHubRoot) continue;
-    const rt = processManager.getProjectRuntime(p.id, externalMatches.get(p.id));
+    const extMatch = externalMatches.get(p.id) || null;
+    const rt = processManager.getProjectRuntime(p.id, extMatch);
 
     // Frontend port binding (skip for single-port integrated projects where backend owns the same port)
-    const feLivePort = rt.frontend.detectedPort || rt.combined.detectedPort || null;
-    const beCandidatePort = rt.backend.detectedPort || rt.combined.detectedPort || p.backend?.port || null;
+    const feLivePort = Number(rt.frontend.detectedPort || rt.combined.detectedPort || 0) || null;
+    const beCandidatePort = Number(rt.backend.detectedPort || rt.combined.detectedPort || p.backend?.port || 0) || null;
     const isSinglePortIntegrated =
       p.frontend?.type === 'integrated' &&
       p.backend?.enabled &&
       Boolean(beCandidatePort) &&
       (!feLivePort || feLivePort === beCandidatePort);
-    const fePort = feLivePort || p.frontend?.port || (p.frontend?.type === 'static-html' ? hubPort : null);
+    const feConfigPort = Number(p.frontend?.port || 0) || null;
+    const fePort = feLivePort || feConfigPort || (p.frontend?.type === 'static-html' ? hubPort : null);
     const feRunning =
       rt.frontend.status === 'running' ||
       rt.combined.status === 'running' ||
       (p.frontend?.type === 'integrated' && rt.backend.status === 'running') ||
       p.frontend?.type === 'static-html';
+    const feExternalLive = Boolean(
+      extMatch?.frontend &&
+      processManager.getServiceStatus(p.id, 'frontend').status !== 'running' &&
+      processManager.getServiceStatus(p.id, 'combined').status !== 'running'
+    );
 
     if (fePort && p.frontend?.type !== 'static-html' && !isSinglePortIntegrated) {
       uniquePorts.add(fePort);
@@ -126,7 +133,11 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
         category: p.category,
         role: 'frontend',
         port: fePort,
+        configuredPort: feConfigPort,
+        livePort: feLivePort,
+        pinned: Boolean(p.pinned),
         managedRunning: feRunning,
+        isExternalLive: feExternalLive,
         managedPid: rt.frontend.pid || rt.combined.pid || (p.frontend?.type === 'integrated' ? rt.backend.pid : null),
         url:
           rt.frontend.detectedUrl ||
@@ -138,8 +149,14 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
 
     // Backend port binding (avoid duplicate binding on same port for integrated python/node servers)
     if (p.backend?.enabled) {
-      const beLivePort = rt.backend.detectedPort || rt.combined.detectedPort || null;
-      const bePort = beLivePort || p.backend?.port || null;
+      const beLivePort = Number(rt.backend.detectedPort || rt.combined.detectedPort || 0) || null;
+      const beConfigPort = Number(p.backend?.port || 0) || null;
+      const bePort = beLivePort || beConfigPort || null;
+      const beExternalLive = Boolean(
+        extMatch?.backend &&
+        processManager.getServiceStatus(p.id, 'backend').status !== 'running' &&
+        processManager.getServiceStatus(p.id, 'combined').status !== 'running'
+      );
       if (bePort) {
         uniquePorts.add(bePort);
         const sameAsFrontend = fePort === bePort && p.frontend?.type === 'integrated';
@@ -151,7 +168,11 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
           category: p.category,
           role: sameAsFrontend ? 'fullstack-single' : 'backend',
           port: bePort,
+          configuredPort: beConfigPort,
+          livePort: beLivePort,
+          pinned: Boolean(p.pinned),
           managedRunning: rt.backend.status === 'running' || rt.combined.status === 'running',
+          isExternalLive: beExternalLive,
           managedPid: rt.backend.pid || rt.combined.pid || null,
           url: rt.backend.detectedUrl || p.backend?.healthUrl || `http://localhost:${bePort}`,
         });
@@ -194,6 +215,7 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
 
   const portNodes = [];
   const conflictPorts = new Set();
+  const conflicts = [];
 
   for (const [port, list] of portGroupsMap.entries()) {
     const distinctProjects = new Set(list.map((x) => x.projectId));
@@ -206,9 +228,9 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
     const isExternalOccupied = isListening && !anyManagedRunning && port !== hubPort;
 
     let status = 'idle';
-    if (anyManagedRunning) status = 'managed-live';
+    if (hasConflict) status = 'conflict';
+    else if (anyManagedRunning) status = 'managed-live';
     else if (isExternalOccupied) status = 'external-occupied';
-    else if (hasConflict) status = 'conflict';
 
     portNodes.push({
       port,
@@ -220,7 +242,66 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
       roles: Array.from(new Set(list.map((x) => x.role))),
       bindings: list,
     });
+
+    if (hasConflict) {
+      // Sort bindings by keeper priority: live running > pinned > order
+      const sorted = [...list].sort((a, b) => {
+        if (Boolean(a.managedRunning) !== Boolean(b.managedRunning)) return a.managedRunning ? -1 : 1;
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+        return 0;
+      });
+      const runningCount = sorted.filter((b) => b.managedRunning).length;
+      const idleCount = sorted.length - runningCount;
+
+      let reason = 'idle-vs-idle';
+      let reasonLabel = `${sorted.length} 个待机项目配置了相同端口 :${port}`;
+      if (runningCount >= 2) {
+        reason = 'live-vs-live';
+        reasonLabel = `${runningCount} 个正在运行的服务同时关联到 :${port}，需改配并重启其中一个`;
+      } else if (runningCount === 1 && idleCount >= 1) {
+        reason = 'live-vs-idle';
+        reasonLabel = `「${sorted[0].projectName}」正在运行占用 :${port}，另有 ${idleCount} 个待机项目也配置了此端口`;
+      }
+
+      const plannedBindings = sorted.map((b, idx) => {
+        let plannedAction = 'reassign';
+        if (idx === 0) {
+          plannedAction = 'keep';
+        } else if (b.managedRunning) {
+          plannedAction = 'restart-needed';
+        }
+        return { ...b, plannedAction };
+      });
+
+      const keeper = plannedBindings[0];
+      const movers = plannedBindings.filter((b) => b.plannedAction === 'reassign');
+      const restarters = plannedBindings.filter((b) => b.plannedAction === 'restart-needed');
+
+      const planParts = [];
+      if (keeper) {
+        planParts.push(`保留「${keeper.projectName}」在 :${port}`);
+      }
+      if (movers.length > 0) {
+        planParts.push(`自动将 ${movers.map((m) => `「${m.projectName}」`).join('、')} 改配到空闲端口`);
+      }
+      if (restarters.length > 0) {
+        planParts.push(`${restarters.map((r) => `「${r.projectName}」`).join('、')} 当前正在运行，需停止并重启切换到新端口`);
+      }
+
+      conflicts.push({
+        port,
+        isListening,
+        externalPid,
+        reason,
+        reasonLabel,
+        autoResolvable: movers.length > 0,
+        recommendedPlan: planParts.join('；'),
+        bindings: plannedBindings,
+      });
+    }
   }
+
+  conflicts.sort((a, b) => a.port - b.port);
 
   // Add Portdeck hub itself as a system node
   portNodes.push({
@@ -334,6 +415,7 @@ export async function buildPortMatrix(projects, processManager, hubPort = 4160, 
     },
     portNodes,
     conflictPorts: Array.from(conflictPorts),
+    conflicts,
     projectRows,
   };
 }

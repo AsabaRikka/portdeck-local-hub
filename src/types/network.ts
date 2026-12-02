@@ -162,9 +162,44 @@ export interface PortBinding {
   category: ProjectCategory;
   role: 'frontend' | 'backend' | 'fullstack-single' | 'system';
   port: number;
+  configuredPort?: number | null;
+  livePort?: number | null;
+  pinned?: boolean;
   managedRunning: boolean;
+  isExternalLive?: boolean;
   managedPid: number | null;
   url: string;
+  plannedAction?: 'keep' | 'reassign' | 'restart-needed';
+}
+
+export interface PortConflictGroup {
+  port: number;
+  isListening: boolean;
+  externalPid: number | null;
+  reason: 'live-vs-idle' | 'idle-vs-idle' | 'live-vs-live';
+  reasonLabel: string;
+  autoResolvable: boolean;
+  recommendedPlan: string;
+  bindings: PortBinding[];
+}
+
+export interface PortResolveChange {
+  projectId: string;
+  name: string;
+  role: string;
+  oldPort: number;
+  newPort: number;
+  restarted?: boolean;
+}
+
+export interface PortResolveSkippedLive {
+  projectId: string;
+  name: string;
+  role: string;
+  port: number;
+  pid: number | null;
+  isExternalLive: boolean;
+  reason: string;
 }
 
 export interface PortNode {
@@ -215,5 +250,6 @@ export interface PortMatrix {
   };
   portNodes: PortNode[];
   conflictPorts: number[];
+  conflicts?: PortConflictGroup[];
   projectRows: PortProjectRow[];
 }

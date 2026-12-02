@@ -31,13 +31,30 @@ export const networkApi = {
       body: JSON.stringify(payload),
     }),
 
-  resolvePortConflicts: () =>
+  resolvePortConflicts: (options?: { port?: number; autoRestartRunning?: boolean }) =>
     request<{
-      changes: { projectId: string; name: string; role: string; oldPort: number; newPort: number }[];
-      liveConflicts?: { port: number; projects: string[] }[];
+      changes: {
+        projectId: string;
+        name: string;
+        role: string;
+        oldPort: number;
+        newPort: number;
+        restarted?: boolean;
+      }[];
+      skippedLive?: {
+        projectId: string;
+        name: string;
+        role: string;
+        port: number;
+        pid: number | null;
+        isExternalLive: boolean;
+        reason: string;
+      }[];
+      liveConflicts?: { port: number; projects: string[]; reasonLabel?: string }[];
       matrix: PortMatrix;
     }>('/api/ports/resolve-conflicts', {
       method: 'POST',
+      body: JSON.stringify(options || {}),
     }),
 
   getLanStatus: (refresh = false) =>

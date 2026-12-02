@@ -16,7 +16,14 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { api } from '../../api';
-import type { PortMatrix, PortNode, Project } from '../../types';
+import type {
+  PortMatrix,
+  PortNode,
+  PortResolveChange,
+  PortResolveSkippedLive,
+  Project,
+} from '../../types';
+import { PortConflictPanel } from './PortConflictPanel';
 
 interface PortManagerPanelProps {
   matrix: PortMatrix | null;
@@ -48,6 +55,11 @@ export function PortManagerPanel({
   const [selectedPort, setSelectedPort] = useState<number | null>(null);
   const [rowFilter, setRowFilter] = useState<'all' | 'conflict' | 'listening' | 'backend'>('all');
   const [resolving, setResolving] = useState(false);
+  const [resolvingPort, setResolvingPort] = useState<number | null>(null);
+  const [lastResolveResult, setLastResolveResult] = useState<{
+    changes: PortResolveChange[];
+    skippedLive: PortResolveSkippedLive[];
+  } | null>(null);
 
   // Inline port editor state: key = `${projectId}:${role}`
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -56,27 +68,34 @@ export function PortManagerPanel({
 
   const projectMap = new Map(projects.map((p) => [p.id, p]));
 
-  async function handleResolveAllConflicts() {
+  async function handleResolveConflicts(options?: { port?: number; autoRestartRunning?: boolean }) {
     setResolving(true);
+    setResolvingPort(options?.port ?? null);
     try {
-      const res = await api.resolvePortConflicts();
+      const res = await api.resolvePortConflicts(options);
       await onProjectsChanged();
+      const changes = res.changes || [];
+      const skippedLive = res.skippedLive || [];
       const liveList = res.liveConflicts || [];
-      if (res.changes.length === 0 && liveList.length === 0) {
+      setLastResolveResult({ changes, skippedLive });
+
+      if (changes.length === 0 && skippedLive.length === 0 && liveList.length === 0) {
         onNotify('当前没有需要解决的端口冲突', 'info');
-      } else if (res.changes.length === 0 && liveList.length > 0) {
-        const desc = liveList.map((c) => `:${c.port}（${c.projects.join(' / ')}）`).join('、');
-        onNotify(`配置端口已全部错开；仍有 ${liveList.length} 处外部运行中进程共用 ${desc}，在下方停止并重新启动其中一个即可切换到新端口`, 'info');
-      } else if (liveList.length > 0) {
-        onNotify(`已重分配 ${res.changes.length} 个配置端口；另有 ${liveList.length} 处正在运行中的外部进程需重启生效`, 'success');
+      } else if (changes.length > 0 && liveList.length === 0) {
+        const detail = changes.map((c) => `${c.name} :${c.oldPort}→:${c.newPort}`).join('、');
+        onNotify(`已解决 ${changes.length} 处端口冲突（${detail}）`, 'success');
+      } else if (changes.length > 0 && liveList.length > 0) {
+        onNotify(`已重分配 ${changes.length} 个端口；另有 ${liveList.length} 处正在运行中的冲突需重启切换`, 'success');
       } else {
-        onNotify(`已自动重新分配 ${res.changes.length} 个冲突端口`, 'success');
+        const desc = liveList.map((c) => `:${c.port}（${c.projects.join(' / ')}）`).join('、');
+        onNotify(`仍有 ${liveList.length} 处运行中进程共用 ${desc}，请点击「改配并重启」或停止其中一个`, 'info');
       }
       setSelectedPort(null);
     } catch (err: any) {
       onNotify(err.message || '自动解决冲突失败', 'error');
     } finally {
       setResolving(false);
+      setResolvingPort(null);
     }
   }
 
@@ -172,9 +191,9 @@ export function PortManagerPanel({
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             {matrix.summary.conflictPorts > 0 && (
               <button
-                onClick={handleResolveAllConflicts}
+                onClick={() => handleResolveConflicts()}
                 disabled={resolving}
-                className="h-10 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 shadow-xs transition-all active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                className="h-10 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 shadow-xs transition-all active:scale-[0.98] cursor-pointer whitespace-nowrap disabled:opacity-60"
               >
                 <MagicWand size={16} weight="bold" />
                 {resolving
@@ -207,6 +226,14 @@ export function PortManagerPanel({
             value={matrix.summary.conflictPorts}
             unit="CONFLICT"
             tone={matrix.summary.conflictPorts > 0 ? 'amber' : 'neutral'}
+            onClick={
+              matrix.summary.conflictPorts > 0
+                ? () => {
+                    setSelectedPort(null);
+                    setRowFilter('conflict');
+                  }
+                : undefined
+            }
           />
           <MetricTile
             label="外部进程占用"
@@ -216,6 +243,27 @@ export function PortManagerPanel({
           />
         </div>
       </div>
+
+      {/* Dedicated Conflict Diagnosis & One-Click Resolution Center */}
+      <PortConflictPanel
+        conflicts={matrix.conflicts || []}
+        resolving={resolving}
+        resolvingPort={resolvingPort}
+        lastResult={lastResolveResult}
+        projectMap={projectMap}
+        busyTarget={busyTarget}
+        onDismissResult={() => setLastResolveResult(null)}
+        onResolveAll={(autoRestartRunning) => handleResolveConflicts({ autoRestartRunning })}
+        onResolvePort={(port, autoRestartRunning) =>
+          handleResolveConflicts({ port, autoRestartRunning })
+        }
+        onReassignSingle={(projectId, role) => handleSuggestAndApply(projectId, role)}
+        onStopProject={(proj) => onStop(proj, 'all')}
+        onFocusPort={(port) => {
+          setSelectedPort(port);
+          setRowFilter('all');
+        }}
+      />
 
       {/* Visual Port Topology Map */}
       <div className="bg-white rounded-2xl border border-[#E4E7EC] p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] space-y-5">
@@ -689,11 +737,13 @@ function MetricTile({
   value,
   unit,
   tone = 'neutral',
+  onClick,
 }: {
   label: string;
   value: number;
   unit: string;
   tone?: 'neutral' | 'emerald' | 'amber' | 'rose';
+  onClick?: () => void;
 }) {
   const valueColor =
     tone === 'emerald'
@@ -704,8 +754,16 @@ function MetricTile({
       ? 'text-rose-600'
       : 'text-[#111318]';
 
+  const Tag = onClick ? 'button' : 'div';
   return (
-    <div className="rounded-xl bg-white border border-[#E4E7EC] px-4 py-3">
+    <Tag
+      onClick={onClick}
+      className={`text-left rounded-xl bg-white border px-4 py-3 transition ${
+        onClick
+          ? 'border-amber-300 bg-amber-50/35 hover:bg-amber-50/70 cursor-pointer'
+          : 'border-[#E4E7EC]'
+      }`}
+    >
       <div className="flex items-center justify-between text-[11px] text-[#868C98]">
         <span>{label}</span>
         <span className="font-mono text-[10px]">{unit}</span>
@@ -713,7 +771,7 @@ function MetricTile({
       <div className={`text-[22px] font-bold font-mono leading-tight mt-1 ${valueColor}`}>
         {value}
       </div>
-    </div>
+    </Tag>
   );
 }
 
@@ -726,14 +784,15 @@ function PortNodeCard({
   selected: boolean;
   onClick: () => void;
 }) {
-  const statusStyles =
-    node.status === 'managed-live'
-      ? 'border-emerald-300 bg-emerald-50/40'
-      : node.hasConflict
-      ? 'border-amber-300 bg-amber-50/50'
-      : node.isExternalOccupied
-      ? 'border-rose-300 bg-rose-50/40'
-      : 'border-[#E4E7EC] bg-white hover:border-[#CBD5E1]';
+  const anyRunning = node.bindings.some((b) => b.managedRunning);
+  // Conflict MUST always take visual precedence so conflicted ports are never hidden behind green!
+  const statusStyles = node.hasConflict
+    ? 'border-amber-400 bg-amber-50/70 shadow-[0_1px_4px_rgba(217,119,6,0.12)]'
+    : node.status === 'managed-live' || anyRunning
+    ? 'border-emerald-300 bg-emerald-50/40'
+    : node.isExternalOccupied
+    ? 'border-rose-300 bg-rose-50/40'
+    : 'border-[#E4E7EC] bg-white hover:border-[#CBD5E1]';
 
   return (
     <button
@@ -742,33 +801,42 @@ function PortNodeCard({
         selected ? 'ring-2 ring-[#1D4ED8] border-[#1D4ED8]' : ''
       }`}
     >
-      <div className="flex items-center justify-between gap-2 mb-1.5">
+      <div className="flex items-center justify-between gap-1.5 mb-1.5">
         <span className="font-mono font-bold text-[15px] text-[#111318]">:{node.port}</span>
-        {node.status === 'managed-live' ? (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-medium">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            运行中
-          </span>
-        ) : node.hasConflict ? (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold">
-            <Warning size={10} weight="fill" />
-            冲突 ×{node.bindings.length}
-          </span>
-        ) : node.isExternalOccupied ? (
-          <span className="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-mono">
-            外部占用{node.externalPid ? ` PID ${node.externalPid}` : ''}
-          </span>
-        ) : (
-          <span className="px-1.5 py-0.5 rounded-full bg-[#F1F5F9] text-[#64748B] text-[10px]">
-            待机
-          </span>
-        )}
+        <div className="flex items-center gap-1 shrink-0">
+          {node.hasConflict && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-200/80 text-amber-950 text-[10px] font-semibold">
+              <Warning size={10} weight="fill" />
+              冲突 ×{node.bindings.length}
+            </span>
+          )}
+          {anyRunning ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-medium">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              运行中
+            </span>
+          ) : !node.hasConflict && node.isExternalOccupied ? (
+            <span className="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-mono">
+              外部占用{node.externalPid ? ` PID ${node.externalPid}` : ''}
+            </span>
+          ) : !node.hasConflict ? (
+            <span className="px-1.5 py-0.5 rounded-full bg-[#F1F5F9] text-[#64748B] text-[10px]">
+              待机
+            </span>
+          ) : null}
+        </div>
       </div>
 
       <div className="space-y-0.5">
         {node.bindings.slice(0, 3).map((b) => (
-          <div key={b.key} className="text-[11.5px] text-[#475569] truncate">
-            {b.projectName}
+          <div key={b.key} className="flex items-center gap-1.5 text-[11.5px] text-[#475569] min-w-0">
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                b.managedRunning ? 'bg-emerald-500' : 'bg-[#CBD5E1]'
+              }`}
+              title={b.managedRunning ? '运行中' : '待机'}
+            />
+            <span className="truncate">{b.projectName}</span>
           </div>
         ))}
         {node.bindings.length > 3 && (

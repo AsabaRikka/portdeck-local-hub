@@ -230,7 +230,7 @@ function isFrontendProcess(proc, project) {
   return false;
 }
 
-const SYSTEM_PROC_IGNORE = /ui_sidecar\.py|jianyinghubmcp|larkshell|antigravity|nvidia|vscode|cursor|clash/i;
+const SYSTEM_PROC_IGNORE = /ui_sidecar\.py|jianyinghubmcp|larkshell|antigravity|nvidia|vscode|cursor|clash|deskcraft-agent|remote-agent[/\\]/i;
 
 class LiveProcessDetector {
   constructor() {
@@ -339,6 +339,7 @@ class LiveProcessDetector {
     for (const proc of osProcs) {
       if (managedPids.has(proc.pid)) continue;
       if (!proc.normCmd) continue;
+      if (SYSTEM_PROC_IGNORE.test(proc.CommandLine)) continue;
       for (const pm of projMeta) {
         if (!pm.normPath) continue;
         if (
@@ -377,6 +378,7 @@ class LiveProcessDetector {
     for (const proc of osProcs) {
       if (managedPids.has(proc.pid) || assignedProcs.has(proc.pid)) continue;
       if (!proc.normCmd) continue;
+      if (SYSTEM_PROC_IGNORE.test(proc.CommandLine)) continue;
       for (const [tok, owners] of tokenOwners.entries()) {
         if (owners.length === 1 && proc.normCmd.includes(tok)) {
           assignedProcs.set(proc.pid, owners[0]);
@@ -465,11 +467,13 @@ class LiveProcessDetector {
         }
       } else {
         const isFe = isFrontendProcess(proc, pm.project);
+        const isDevServerFullstack =
+          pm.project.frontend?.type === 'dev-server' && Boolean(pm.project.backend?.enabled);
         if (isFe && !entry.frontend) {
           entry.frontend = info;
         } else if (!entry.backend) {
           entry.backend = info;
-        } else if (!entry.frontend) {
+        } else if (!entry.frontend && !isDevServerFullstack) {
           entry.frontend = info;
         }
       }

@@ -16,16 +16,21 @@ rootDir = fso.GetParentFolderName(scriptDir)
 shell.CurrentDirectory = rootDir
 
 Function IsServerReady(port)
+  IsServerReady = False
   On Error Resume Next
-  Dim http
+  Dim http, st, body
   Set http = CreateObject("WinHttp.WinHttpRequest.5.1")
+  ' 1 = HTTPREQUEST_PROXYSETTING_DIRECT (bypass Clash / system proxy)
+  http.SetProxy 1
   http.SetTimeouts 400, 400, 400, 400
   http.Open "GET", "http://127.0.0.1:" & port & "/api/health", False
   http.Send
-  If Err.Number = 0 And http.Status = 200 Then
-    IsServerReady = True
-  Else
-    IsServerReady = False
+  If Err.Number = 0 Then
+    st = http.Status
+    body = http.ResponseText
+    If Err.Number = 0 And st = 200 And InStr(body, """ok"":true") > 0 Then
+      IsServerReady = True
+    End If
   End If
   Err.Clear
   On Error GoTo 0
@@ -47,7 +52,7 @@ If Not IsServerReady(targetPort) Then
   shell.Run cmd, 0, False
 
   If openBrowser Then
-    For i = 1 To 25
+    For i = 1 To 30
       WScript.Sleep 200
       If IsServerReady(targetPort) Then Exit For
     Next

@@ -181,6 +181,27 @@ export const projectsApi = {
       body: JSON.stringify({ path: targetPath }),
     }),
 
+  getAutoStart: () =>
+    request<{
+      supported: boolean;
+      enabled: boolean;
+      silent: boolean;
+      shortcutPath: string;
+      stalePath?: boolean;
+    }>('/api/system/autostart'),
+
+  setAutoStart: (enabled: boolean) =>
+    request<{
+      supported: boolean;
+      enabled: boolean;
+      silent: boolean;
+      shortcutPath: string;
+      stalePath?: boolean;
+    }>('/api/system/autostart', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+
   getProjectBranding: (projectId: string) =>
     request<ProjectBrandingInfo>(`/api/projects/${projectId}/branding`),
 

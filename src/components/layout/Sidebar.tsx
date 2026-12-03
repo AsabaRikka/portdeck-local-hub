@@ -19,6 +19,7 @@ import {
   Trash,
 } from '@phosphor-icons/react';
 import type { Project, ProjectCategory, ScanRoot } from '../../types';
+import { AutoStartToggle } from './AutoStartToggle';
 
 export type NavView = 'all' | 'running' | 'pinned' | 'ports' | 'lan' | 'git' | 'scanner' | 'trash';
 
@@ -37,6 +38,7 @@ interface SidebarProps {
   onQuickScanAll: () => void;
   onAddScanRoot: () => void;
   onDeleteScanRoot: (id: string) => void;
+  onNotify?: (text: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 const CATEGORY_META: { id: ProjectCategory; label: string; icon: typeof Stack }[] = [
@@ -63,6 +65,7 @@ export function Sidebar({
   onQuickScanAll,
   onAddScanRoot,
   onDeleteScanRoot,
+  onNotify,
 }: SidebarProps) {
   const runningCount = projects.filter((p) => p.runtime.anyRunning).length;
   const pinnedCount = projects.filter((p) => p.pinned).length;
@@ -301,6 +304,7 @@ export function Sidebar({
 
       {/* Footer status */}
       <div className="px-4 py-3 border-t border-[#EEF0F4] bg-[#FAFBFD]">
+        <AutoStartToggle onNotify={onNotify} />
         <div className="flex items-center justify-between text-[11px] font-mono text-[#6B7280]">
           <span>API :4160</span>
           <span className="inline-flex items-center gap-1.5 text-emerald-700">

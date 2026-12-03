@@ -5,6 +5,7 @@ import { execFile, spawn } from 'node:child_process';
 import { ROOT_DIR, getProjectById } from '../core/store.js';
 import { registerSseClient } from '../core/eventBus.js';
 import { PORT } from '../core/runtimeContext.js';
+import { getAutoStartStatus, setAutoStartEnabled } from '../services/autostartManager.js';
 
 export function registerSystemRoutes(app) {
   app.get('/api/health', (_req, res) => {
@@ -18,6 +19,23 @@ export function registerSystemRoutes(app) {
 
   app.get('/api/events', (req, res) => {
     registerSseClient(req, res);
+  });
+
+  app.get('/api/system/autostart', async (_req, res) => {
+    try {
+      res.json(await getAutoStartStatus());
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/system/autostart', async (req, res) => {
+    try {
+      const enabled = Boolean(req.body?.enabled);
+      res.json(await setAutoStartEnabled(enabled));
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
   });
 
   app.post('/api/system/pick-folder', (_req, res) => {

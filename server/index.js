@@ -54,6 +54,15 @@ const server = app.listen(PORT, '127.0.0.1', () => {
   restoreSavedLanShares();
 });
 
+server.on('error', (err) => {
+  if (err && err.code === 'EADDRINUSE') {
+    console.log(`[Portdeck] Port ${PORT} is already in use; exiting duplicate instance cleanly.`);
+    process.exit(0);
+  }
+  console.error('[Portdeck] Server error:', err?.stack || err);
+  process.exit(1);
+});
+
 // Background watcher: reconcile disk changes + detect externally started/stopped services every 6s when UI is connected
 let lastLiveSignature = '';
 const liveWatchTimer = setInterval(async () => {

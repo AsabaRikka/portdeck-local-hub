@@ -74,6 +74,7 @@ export interface Project {
   tags: string[];
   stack: string[];
   pinned: boolean;
+  autoStart?: boolean;
   colorSeed: string;
   version: string;
   versions: VersionEntry[];

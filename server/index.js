@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT_DIR, getProjects } from './core/store.js';
 import { broadcast, getSseClientCount } from './core/eventBus.js';
-import { PORT, setLastExternalMatches, restoreSavedLanShares } from './core/runtimeContext.js';
+import {
+  PORT,
+  setLastExternalMatches,
+  restoreSavedLanShares,
+  restoreAutoStartProjects,
+} from './core/runtimeContext.js';
 import { reconcileStoreWithDisk, reconcileLivePortsToStore } from './services/reconciler.js';
 import { processManager } from './services/processManager.js';
 import { liveDetector } from './services/liveDetector.js';
@@ -52,6 +57,7 @@ if (fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
 const server = app.listen(PORT, '127.0.0.1', () => {
   console.log(`Portdeck API & Preview server running at http://localhost:${PORT}`);
   restoreSavedLanShares();
+  restoreAutoStartProjects();
 });
 
 server.on('error', (err) => {

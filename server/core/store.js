@@ -88,6 +88,7 @@ export function trashProject(id, reason = '') {
   if (!project) return null;
   project.trashed = true;
   project.pinned = false;
+  project.autoStart = false;
   project.trashedAt = new Date().toISOString();
   project.trashReason = String(reason || '').trim();
   project.updatedAt = new Date().toISOString();
@@ -177,6 +178,7 @@ export function normalizeProjectInput(input) {
     tags: Array.isArray(input.tags) ? input.tags.filter(Boolean) : [],
     stack: Array.isArray(input.stack) ? input.stack.filter(Boolean) : [],
     pinned: Boolean(input.pinned),
+    autoStart: Boolean(input.autoStart),
     colorSeed: input.colorSeed || pickColorSeed(name),
     version,
     versions: initialVersions,
@@ -249,6 +251,7 @@ export function updateProject(id, patch) {
   const updated = {
     ...existing,
     ...patch,
+    ...(patch.autoStart !== undefined ? { autoStart: Boolean(patch.autoStart) } : {}),
     id: existing.id,
     frontend: patch.frontend ? { ...existing.frontend, ...patch.frontend } : existing.frontend,
     backend: patch.backend ? { ...existing.backend, ...patch.backend } : existing.backend,

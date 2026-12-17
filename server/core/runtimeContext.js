@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import {
   ROOT_DIR,
   normalizePath,
@@ -231,5 +232,82 @@ export async function restoreSavedLanShares() {
     }
   } catch (err) {
     console.error('[Portdeck] Failed to restore LAN shares:', err?.message || err);
+  }
+}
+
+export function hasStartableCommand(project) {
+  if (!project) return false;
+  if (normalizePath(project.path) === normalizePath(ROOT_DIR)) return false;
+  return Boolean(
+    project.combinedCommand?.trim() ||
+      (project.backend?.enabled && project.backend?.command?.trim()) ||
+      project.frontend?.command?.trim()
+  );
+}
+
+export async function restoreAutoStartProjects() {
+  if (process.env.PORTDECK_SKIP_PROJECT_AUTOSTART === '1') return;
+  try {
+    const targets = getProjects().filter(
+      (p) => !p.trashed && Boolean(p.autoStart) && hasStartableCommand(p)
+    );
+    if (targets.length === 0) return;
+
+    let matchesByProject = new Map();
+    try {
+      const detected = await liveDetector.detectForProjects(
+        targets,
+        processManager.getManagedPids(),
+        PORT,
+        true,
+        ROOT_DIR
+      );
+      matchesByProject = detected.matchesByProject || new Map();
+    } catch {}
+
+    for (const project of targets) {
+      if (!project.path || !fs.existsSync(project.path)) {
+        console.warn(`[Portdeck] Skip auto-start (missing path): ${project.name} (${project.path})`);
+        continue;
+      }
+
+      const ext = matchesByProject.get(project.id);
+      let startedAny = false;
+
+      if (project.combinedCommand?.trim()) {
+        if (!ext?.frontend && !ext?.backend) {
+          try {
+            processManager.startService(project, 'combined');
+            startedAny = true;
+          } catch (err) {
+            console.error(`[Portdeck] Auto-start combined failed for ${project.name}:`, err?.message || err);
+          }
+        }
+      } else {
+        if (project.backend?.enabled && project.backend?.command?.trim() && !ext?.backend) {
+          try {
+            processManager.startService(project, 'backend');
+            startedAny = true;
+          } catch (err) {
+            console.error(`[Portdeck] Auto-start backend failed for ${project.name}:`, err?.message || err);
+          }
+        }
+        if (project.frontend?.command?.trim() && !ext?.frontend) {
+          try {
+            processManager.startService(project, 'frontend');
+            startedAny = true;
+          } catch (err) {
+            console.error(`[Portdeck] Auto-start frontend failed for ${project.name}:`, err?.message || err);
+          }
+        }
+      }
+
+      if (startedAny) {
+        console.log(`[Portdeck] Auto-started project: ${project.name}`);
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+  } catch (err) {
+    console.error('[Portdeck] Failed to restore auto-start projects:', err?.message || err);
   }
 }

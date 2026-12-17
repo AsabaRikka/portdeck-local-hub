@@ -38,6 +38,7 @@ interface ProjectLaunchpadViewProps {
   onOpenInspector: (project: Project, tab?: DrawerTab) => void;
   onOpenBranding: (project: Project) => void;
   onToggleLanShare: (project: Project) => void;
+  onToggleAutoStart: (project: Project) => void;
   onTogglePin: (project: Project) => void;
   onTrash: (project: Project) => void;
   onStart: (project: Project, target: 'frontend' | 'backend' | 'combined' | 'all') => void;
@@ -70,6 +71,7 @@ export function ProjectLaunchpadView({
   onOpenInspector,
   onOpenBranding,
   onToggleLanShare,
+  onToggleAutoStart,
   onTogglePin,
   onTrash,
   onStart,
@@ -209,6 +211,7 @@ export function ProjectLaunchpadView({
               onOpenBranding={onOpenBranding}
               onOpenPortManager={() => onSelectView('ports')}
               onToggleLanShare={onToggleLanShare}
+              onToggleAutoStart={onToggleAutoStart}
               onTogglePin={onTogglePin}
               onTrash={onTrash}
               onStart={onStart}

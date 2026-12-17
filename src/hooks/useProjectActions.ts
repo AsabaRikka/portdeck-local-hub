@@ -2,6 +2,7 @@ import { useCallback, useState, type Dispatch, type SetStateAction } from 'react
 import { api } from '../api';
 import type { LanShareStatus, Project, ScanRoot, UnmatchedProcess } from '../types';
 import type { NotifyFn } from './useToast';
+import type { SystemAutoStartState } from './useSystemAutoStart';
 
 export function useProjectActions({
   runningProjects,
@@ -15,6 +16,8 @@ export function useProjectActions({
   loadData,
   loadPortMatrix,
   loadGitOverview,
+  systemAutoStart,
+  onEnableSystemAutoStart,
   notify,
 }: {
   runningProjects: Project[];
@@ -28,6 +31,8 @@ export function useProjectActions({
   loadData: (forceRefresh?: boolean) => Promise<void>;
   loadPortMatrix: () => Promise<void>;
   loadGitOverview: () => Promise<void>;
+  systemAutoStart: SystemAutoStartState;
+  onEnableSystemAutoStart: () => Promise<void>;
   notify: NotifyFn;
 }) {
   const [busyTarget, setBusyTarget] = useState<string | null>(null);
@@ -160,6 +165,37 @@ export function useProjectActions({
     [setProjects, notify]
   );
 
+  const handleToggleAutoStart = useCallback(
+    async (project: Project) => {
+      try {
+        const next = !project.autoStart;
+        const updated = await api.updateProject(project.id, { autoStart: next });
+        setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        if (next) {
+          if (systemAutoStart.supported && (!systemAutoStart.enabled || systemAutoStart.stalePath)) {
+            notify(
+              `已为「${project.name}」开启开机自启；Portdeck 自身尚未开启开机静默自启`,
+              'info',
+              {
+                label: systemAutoStart.stalePath ? '修复自启' : '一键开启',
+                onClick: () => {
+                  void onEnableSystemAutoStart();
+                },
+              }
+            );
+          } else {
+            notify(`已为「${project.name}」开启开机自启（随 Portdeck 启动自动拉起）`, 'success');
+          }
+        } else {
+          notify(`已关闭「${project.name}」开机自启`, 'info');
+        }
+      } catch (err: any) {
+        notify(err.message || '更新项目开机自启状态失败', 'error');
+      }
+    },
+    [setProjects, notify, systemAutoStart.supported, systemAutoStart.enabled, systemAutoStart.stalePath, onEnableSystemAutoStart]
+  );
+
   const handleTrashProject = useCallback(
     async (project: Project) => {
       try {
@@ -260,6 +296,7 @@ export function useProjectActions({
     handleStopAllRunning,
     handleOpenFolder,
     handleToggleLanShare,
+    handleToggleAutoStart,
     handleTogglePin,
     handleTrashProject,
     handleRestoreProject,

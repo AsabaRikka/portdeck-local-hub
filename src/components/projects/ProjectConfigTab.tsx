@@ -1,16 +1,29 @@
 import { useEffect, useState } from 'react';
-import { FloppyDisk, MagicWand } from '@phosphor-icons/react';
+import { FloppyDisk, MagicWand, Power } from '@phosphor-icons/react';
 import { api } from '../../api';
 import type { Project, ProjectCategory } from '../../types';
 
 interface ProjectConfigTabProps {
   project: Project;
+  systemAutoStart?: {
+    supported: boolean;
+    enabled: boolean;
+    stalePath: boolean;
+    busy: boolean;
+  };
+  onEnableSystemAutoStart?: () => Promise<void>;
   onProjectUpdated: (project: Project) => void;
-  onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  onNotify: (
+    msg: string,
+    type?: 'success' | 'error' | 'info',
+    action?: { label: string; onClick: () => void }
+  ) => void;
 }
 
 export function ProjectConfigTab({
   project,
+  systemAutoStart,
+  onEnableSystemAutoStart,
   onProjectUpdated,
   onNotify,
 }: ProjectConfigTabProps) {
@@ -28,6 +41,7 @@ export function ProjectConfigTab({
     backendCommand: project.backend.command,
     backendPort: project.backend.port ? String(project.backend.port) : '',
     combinedCommand: project.combinedCommand,
+    autoStart: Boolean(project.autoStart),
   }));
   const [savingConfig, setSavingConfig] = useState(false);
 
@@ -46,8 +60,18 @@ export function ProjectConfigTab({
       backendCommand: project.backend.command,
       backendPort: project.backend.port ? String(project.backend.port) : '',
       combinedCommand: project.combinedCommand,
+      autoStart: Boolean(project.autoStart),
     });
   }, [project]);
+
+  const hasStartableCommand = Boolean(
+    form.combinedCommand.trim() ||
+      (form.backendEnabled && form.backendCommand.trim()) ||
+      form.frontendCommand.trim()
+  );
+  const needsSystemAutoStart = Boolean(
+    systemAutoStart?.supported && (!systemAutoStart.enabled || systemAutoStart.stalePath)
+  );
 
   async function handleSaveConfig(e: React.FormEvent) {
     e.preventDefault();
@@ -74,9 +98,23 @@ export function ProjectConfigTab({
           port: form.backendPort ? Number(form.backendPort) : null,
         },
         combinedCommand: form.combinedCommand.trim(),
+        autoStart: !project.isSelfHub && hasStartableCommand ? form.autoStart : false,
       });
       onProjectUpdated(updated);
-      onNotify('项目配置已保存', 'success');
+      if (updated.autoStart && !project.autoStart && needsSystemAutoStart && onEnableSystemAutoStart) {
+        onNotify(
+          '配置已保存。当前 Portdeck 自身尚未开启开机静默自启，需开启后才能在开机时自动拉起该项目',
+          'info',
+          {
+            label: '一键开启',
+            onClick: () => {
+              void onEnableSystemAutoStart();
+            },
+          }
+        );
+      } else {
+        onNotify('项目配置已保存', 'success');
+      }
     } catch (err: any) {
       onNotify(err.message || '保存失败', 'error');
     } finally {
@@ -240,6 +278,68 @@ export function ProjectConfigTab({
           </div>
         </div>
       </div>
+
+      {!project.isSelfHub && (
+        <div className="rounded-2xl border border-[#E4E7EC] p-4 space-y-2.5 bg-[#FAFBFD]">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#111318]">
+                <Power
+                  size={15}
+                  weight="bold"
+                  className={form.autoStart && hasStartableCommand ? 'text-indigo-600' : 'text-[#64748B]'}
+                />
+                开机自动启动（随 Portdeck 启动拉起）
+              </div>
+              <p className="text-[11.5px] text-[#64748B] mt-0.5 leading-relaxed">
+                {hasStartableCommand
+                  ? '开启后，每次 Portdeck 后台启动时将静默自动拉起该项目的服务进程（若外部已在运行则自动跳过）。'
+                  : '当前项目未配置启动命令（静态 HTML 页面随 Portdeck 启动即可直接访问，无需单独拉起进程）。'}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={form.autoStart && hasStartableCommand}
+              disabled={!hasStartableCommand}
+              onClick={() => setForm((prev) => ({ ...prev, autoStart: !prev.autoStart }))}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                form.autoStart && hasStartableCommand ? 'bg-indigo-600' : 'bg-[#CBD5E1]'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                  form.autoStart && hasStartableCommand ? 'translate-x-4.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          {form.autoStart && hasStartableCommand && needsSystemAutoStart && onEnableSystemAutoStart && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[#E4E7EC] text-[12px]">
+              <span className="text-amber-700">
+                {systemAutoStart?.stalePath
+                  ? 'Portdeck 系统自启动路径已过期，请同步以保证开机生效'
+                  : '尚未开启 Portdeck 自身「开机静默自启」，重启电脑后需手动打开 Portdeck 才会拉起'}
+              </span>
+              <button
+                type="button"
+                disabled={systemAutoStart?.busy}
+                onClick={() => {
+                  void onEnableSystemAutoStart();
+                }}
+                className="h-7 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {systemAutoStart?.busy
+                  ? '设置中...'
+                  : systemAutoStart?.stalePath
+                  ? '修复 Portdeck 自启路径'
+                  : '一键开启 Portdeck 静默自启'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex items-center justify-between pt-2">
         <button

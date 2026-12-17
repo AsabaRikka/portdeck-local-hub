@@ -13,6 +13,7 @@ import {
   HardDrives,
   PaintBrush,
   Play,
+  Power,
   Sliders,
   Stop,
   Terminal,
@@ -44,7 +45,18 @@ interface ProjectDrawerProps {
   onClearLogs: (projectId: string) => void;
   onOpenPreview: (project: Project, url: string) => void;
   onOpenBranding: (project: Project) => void;
-  onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  systemAutoStart?: {
+    supported: boolean;
+    enabled: boolean;
+    stalePath: boolean;
+    busy: boolean;
+  };
+  onEnableSystemAutoStart?: () => Promise<void>;
+  onNotify: (
+    msg: string,
+    type?: 'success' | 'error' | 'info',
+    action?: { label: string; onClick: () => void }
+  ) => void;
 }
 
 export function ProjectDrawer({
@@ -62,6 +74,8 @@ export function ProjectDrawer({
   onClearLogs,
   onOpenPreview,
   onOpenBranding,
+  systemAutoStart,
+  onEnableSystemAutoStart,
   onNotify,
 }: ProjectDrawerProps) {
   const [tab, setTab] = useState<DrawerTab>(initialTab);
@@ -113,6 +127,12 @@ export function ProjectDrawer({
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-medium shrink-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                   运行中
+                </span>
+              )}
+              {!project.isSelfHub && project.autoStart && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-medium shrink-0">
+                  <Power size={11} weight="bold" />
+                  开机自启
                 </span>
               )}
             </div>
@@ -334,6 +354,8 @@ export function ProjectDrawer({
           {tab === 'config' && (
             <ProjectConfigTab
               project={project}
+              systemAutoStart={systemAutoStart}
+              onEnableSystemAutoStart={onEnableSystemAutoStart}
               onProjectUpdated={onProjectUpdated}
               onNotify={onNotify}
             />

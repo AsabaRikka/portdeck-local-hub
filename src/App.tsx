@@ -6,6 +6,7 @@ import { useToast } from './hooks/useToast';
 import { useRemoteNodes } from './hooks/useRemoteNodes';
 import { usePortdeckData } from './hooks/usePortdeckData';
 import { useProjectActions } from './hooks/useProjectActions';
+import { useSystemAutoStart } from './hooks/useSystemAutoStart';
 import { Sidebar, type NavView } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { MachineSwitcherBar } from './components/layout/MachineSwitcherBar';
@@ -40,6 +41,7 @@ export default function App() {
   const [previewState, setPreviewState] = useState<{ project: Project; url: string } | null>(null);
 
   const { toasts, notify, dismissToast, handleCopyText } = useToast();
+  const systemAutoStart = useSystemAutoStart(notify);
   const remote = useRemoteNodes(notify);
   const data = usePortdeckData({
     activeView,
@@ -58,6 +60,8 @@ export default function App() {
     loadData: data.loadData,
     loadPortMatrix: data.loadPortMatrix,
     loadGitOverview: data.loadGitOverview,
+    systemAutoStart: systemAutoStart.state,
+    onEnableSystemAutoStart: systemAutoStart.enableSystemAutoStart,
     notify,
   });
 
@@ -156,7 +160,8 @@ export default function App() {
         }}
         onAddScanRoot={() => setShowAddRootModal(true)}
         onDeleteScanRoot={actions.handleDeleteScanRoot}
-        onNotify={notify}
+        systemAutoStart={systemAutoStart.state}
+        onToggleSystemAutoStart={systemAutoStart.toggleSystemAutoStart}
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
@@ -309,6 +314,7 @@ export default function App() {
                 onOpenInspector={(p, tab = 'overview') => setInspectorState({ projectId: p.id, tab })}
                 onOpenBranding={setBrandingProject}
                 onToggleLanShare={actions.handleToggleLanShare}
+                onToggleAutoStart={actions.handleToggleAutoStart}
                 onTogglePin={actions.handleTogglePin}
                 onTrash={actions.handleTrashProject}
                 onStart={actions.handleStart}
@@ -365,6 +371,8 @@ export default function App() {
             }}
             onOpenPreview={(p, url) => setPreviewState({ project: p, url })}
             onOpenBranding={setBrandingProject}
+            systemAutoStart={systemAutoStart.state}
+            onEnableSystemAutoStart={systemAutoStart.enableSystemAutoStart}
             onNotify={notify}
           />
         )}

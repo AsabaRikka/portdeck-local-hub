@@ -1,18 +1,22 @@
 import { useCallback, useRef, useState } from 'react';
-import type { ToastMessage } from '../components/layout/Toast';
+import type { ToastAction, ToastMessage } from '../components/layout/Toast';
 
-export type NotifyFn = (text: string, type?: 'success' | 'error' | 'info') => void;
+export type NotifyFn = (
+  text: string,
+  type?: 'success' | 'error' | 'info',
+  action?: ToastAction
+) => void;
 
 export function useToast() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastIdRef = useRef(1);
 
-  const notify: NotifyFn = useCallback((text, type = 'info') => {
+  const notify: NotifyFn = useCallback((text, type = 'info', action?: ToastAction) => {
     const id = toastIdRef.current++;
-    setToasts((prev) => [...prev, { id, text, type }]);
+    setToasts((prev) => [...prev, { id, text, type, action }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3600);
+    }, action ? 6500 : 3600);
   }, []);
 
   const dismissToast = useCallback((id: number) => {

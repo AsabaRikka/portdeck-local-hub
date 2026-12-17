@@ -13,6 +13,7 @@ import {
   HardDrives,
   PaintBrush,
   Play,
+  Power,
   PushPin,
   Stack,
   Stop,
@@ -32,6 +33,7 @@ interface ProjectCardProps {
   onOpenBranding: (project: Project) => void;
   onOpenPortManager: () => void;
   onToggleLanShare: (project: Project) => void;
+  onToggleAutoStart: (project: Project) => void;
   onTogglePin: (project: Project) => void;
   onTrash: (project: Project) => void;
   onStart: (project: Project, target: 'frontend' | 'backend' | 'combined' | 'all') => void;
@@ -98,6 +100,7 @@ export function ProjectCard({
   onOpenBranding,
   onOpenPortManager,
   onToggleLanShare,
+  onToggleAutoStart,
   onTogglePin,
   onTrash,
   onStart,
@@ -142,6 +145,13 @@ export function ProjectCard({
   const hasSeparateBackend = project.backend.enabled && Boolean(project.backend.command);
   const hasFrontendDevServer =
     project.frontend.type === 'dev-server' && Boolean(project.frontend.command);
+  const canAutoStart =
+    !project.isSelfHub &&
+    Boolean(
+      project.combinedCommand?.trim() ||
+        (project.backend.enabled && project.backend.command?.trim()) ||
+        project.frontend.command?.trim()
+    );
 
   const handlePrimaryFrontendClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -270,6 +280,20 @@ export function ProjectCard({
             >
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               {livePort ? `:${livePort}` : 'LIVE'}
+            </button>
+          )}
+
+          {canAutoStart && project.autoStart && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleAutoStart(project);
+              }}
+              title="已开启开机自启（随 Portdeck 启动自动拉起服务），点击关闭"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10.5px] font-medium hover:bg-indigo-100 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Power size={10.5} weight="bold" />
+              自启
             </button>
           )}
 
@@ -701,6 +725,26 @@ export function ProjectCard({
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          {canAutoStart && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleAutoStart(project);
+              }}
+              title={
+                project.autoStart
+                  ? '已开启开机自启（随 Portdeck 启动自动拉起），点击关闭'
+                  : '开启开机自启（随 Portdeck 启动自动拉起服务）'
+              }
+              className={`w-6 h-6 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                project.autoStart
+                  ? 'text-indigo-600 bg-indigo-50 hover:bg-indigo-100'
+                  : 'text-[#64748B] hover:text-indigo-600 hover:bg-indigo-50'
+              }`}
+            >
+              <Power size={14} weight={project.autoStart ? 'bold' : 'regular'} />
+            </button>
+          )}
           <button
             onClick={(e) => {
               e.stopPropagation();

@@ -2,7 +2,13 @@ node_modules/
 dist/
 data/
 .harness/
+.tmp/
 .env
 *.log
 .DS_Store
 Thumbs.db
+PROJECT_JOURNEY.html
+PROJECT_SESSIONS.json
+PROJECT_SESSIONS.md
+PROJECT_SUMMARY.md
+sessions_export/

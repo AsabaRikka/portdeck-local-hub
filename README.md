@@ -22,48 +22,38 @@ Portdeck 是一套面向本地多 Agent 工程目录与 Tailscale / 局域网多
 ## 目录架构
 
 ```text
-project 60/
+Portdeck 本地服务台（P60）/
+├── AGENTS.md                       # 项目级工程与命令规范
 ├── start_portdeck.bat              # Windows 桌面一键启动脚本（ASCII + CRLF）
+├── scripts/                        # 无窗静默启动脚本（start_portdeck_silent.vbs）
+├── tests/                          # Node 原生后端核心单元测试（npm test）
 ├── data/                           # 运行期本地持久化数据（已纳入 .gitignore）
-├── public/                         # 静态资源（Favicon 等）
+├── public/                         # 静态资源（Favicon / portdeck.ico）
 ├── server/                         # Node.js + Express 后端服务
-│   ├── index.js                    # 极简装配入口：中间件、路由挂载、SSE 推送、后台探测与优雅退出
+│   ├── index.js                    # 极简装配入口：中间件、路由挂载、SSE 推送、自启恢复与优雅退出
 │   ├── core/                       # 基础设施与运行时上下文
-│   │   ├── store.js                # JSON 持久化存储与 CRUD
+│   │   ├── store.js                # 存储统一门面（委托至 core/store/ 子模块）
+│   │   ├── store/                  # 分域持久化（base / projects / scanRoots / lanConfig / remoteNodes）
 │   │   ├── eventBus.js             # SSE 客户端管理与事件广播
-│   │   └── runtimeContext.js       # 项目运行态聚合、局域网/Tailscale IP 解析与代理恢复
-│   ├── routes/                     # 按业务域拆分的 REST 路由层
-│   │   ├── systemRoutes.js         # 健康检查、SSE、系统目录/编辑器调用、静态预览代理
-│   │   ├── projectsRoutes.js       # 项目 CRUD、磁盘同步、隔离箱/回收站、版本记录
-│   │   ├── processRoutes.js        # 启停重启、日志流、外部 PID 清理
-│   │   ├── portsRoutes.js          # 端口矩阵、空闲端口推荐、一键消冲突
-│   │   ├── gitRoutes.js            # Git 总览、暂存/撤销、Diff、提交、分支与远端同步
-│   │   ├── brandingRoutes.js       # 网页标题与 Favicon 定制
-│   │   ├── scanRoutes.js           # Agent 监听目录与扫描
-│   │   ├── lanShareRoutes.js       # 局域网 & Tailscale 共享反代控制
-│   │   └── remoteNodeRoutes.js     # 多机组网远程节点（DeskCraft Remote Agent）管理
+│   │   └── runtimeContext.js       # 项目运行态聚合、局域网共享与子项目开机自启恢复
+│   ├── routes/                     # 按业务域拆分的 REST 路由层（9 个领域路由）
 │   └── services/                   # 核心领域服务层
-│       ├── scanner/                # 目录扫描引擎（constants / metadata / detectors / strategies / index）
+│       ├── scanner/                # 目录扫描引擎（constants / metadata / detectors / *Strategies / index）
+│       ├── liveDetector/           # OS 监听探测与项目匹配（osProbe / matcher）+ liveDetector.js 门面
 │       ├── remote/                 # 远程节点桥接（agentClient / inspectScripts / index）
-│       ├── processManager.js       # 子进程托管与输出缓冲
-│       ├── liveDetector.js         # OS 实时监听进程识别（自动忽略远程代理等后台守护进程）
-│       ├── portProbe.js            # 端口矩阵与冲突检测
-│       ├── reconciler.js           # 磁盘目录与本地 Store 自动对账
-│       ├── gitManager.js           # Git 命令封装
-│       ├── brandingManager.js      # HTML 标题与图标读写
-│       └── lanShareManager.js      # 局域网/Tailscale 反向代理网关
-└── src/                            # React + TypeScript + Tailwind 前端
+│       └── ...                     # processManager / portProbe / reconciler / gitManager / brandingManager / lanShareManager / autostartManager
+└── src/                            # React 19 + TypeScript + Tailwind 前端
     ├── main.tsx                    # 前端挂载入口
-    ├── App.tsx                     # 顶层布局与主视图路由装配
+    ├── App.tsx                     # 顶层布局与主视图路由装配（非首屏面板按需懒加载）
     ├── types/                      # 领域类型定义（project / network / git / index）
     ├── api/                        # 领域 API 客户端（client / projects / network / git / index）
-    ├── hooks/                      # 业务状态与动作 Hooks（useToast / usePortdeckData / useProjectActions / useRemoteNodes）
+    ├── hooks/                      # 业务状态与动作 Hooks（useToast / usePortdeckData / useProjectActions / useSystemAutoStart / useRemoteNodes）
     └── components/                 # 按功能域分组的 UI 组件
-        ├── layout/                 # Sidebar / TopBar / MachineSwitcherBar / Toast
-        ├── projects/               # ProjectLaunchpadView / ProjectCard / ProjectDrawer(+子Tab) / AddProjectModal / BrandingModal / PreviewModal
+        ├── layout/                 # Sidebar / TopBar / MachineSwitcherBar / AutoStartToggle / Toast
+        ├── projects/               # ProjectLaunchpadView / ProjectCard(+Endpoints/Footer) / ProjectDrawer(+子Tab) / Modals
         ├── scanner/                # ScannerPanel / AddScanRootModal / TrashPanel
-        ├── network/                # PortManagerPanel / LanSharePanel
-        ├── git/                    # GitCenterPanel / GitTab
+        ├── network/                # PortManagerPanel(+TopologyMap/ProjectRow/ConflictPanel) / LanSharePanel(+HubShareCard/ProjectRow/QrModal)
+        ├── git/                    # GitCenterPanel / GitTab(+InitCard/WorkingTree/CommitHistory)
         └── remote/                 # RemoteNodeWorkspace(+4个页签) / AddRemoteNodeModal
 ```
 

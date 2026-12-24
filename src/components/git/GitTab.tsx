@@ -1,25 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowClockwise,
-  ArrowCounterClockwise,
   ArrowDown,
   ArrowUp,
   Check,
-  CheckCircle,
   CloudArrowDown,
   CloudArrowUp,
-  Copy,
   GitBranch,
-  GitCommit,
-  GitDiff,
   LinkSimple,
-  Minus,
   Plus,
-  Sparkle,
-  X,
 } from '@phosphor-icons/react';
 import { api } from '../../api';
 import type { GitDetail, GitFileStatus, Project } from '../../types';
+import { GitInitCard } from './GitInitCard';
+import { GitWorkingTree } from './GitWorkingTree';
+import { GitCommitHistory } from './GitCommitHistory';
 
 interface GitTabProps {
   project: Project;
@@ -43,23 +38,16 @@ export function GitTab({ project, onProjectUpdated, onGitChanged, onNotify }: Gi
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
 
-  // Init options
-  const [createGitignore, setCreateGitignore] = useState(true);
-  const [initialCommit, setInitialCommit] = useState(true);
-
-  // Commit composer
   const [commitMsg, setCommitMsg] = useState('');
   const [stageAll, setStageAll] = useState(true);
   const [syncVersion, setSyncVersion] = useState(false);
   const [nextVer, setNextVer] = useState(() => suggestNextVersion(project.version));
 
-  // Branch creator & Remote editor
   const [showNewBranch, setShowNewBranch] = useState(false);
   const [newBranchName, setNewBranchName] = useState('');
   const [editingRemote, setEditingRemote] = useState(false);
   const [remoteInput, setRemoteInput] = useState('');
 
-  // Diff viewer
   const [diffTitle, setDiffTitle] = useState<string | null>(null);
   const [diffText, setDiffText] = useState<string>('');
   const [diffLoading, setDiffLoading] = useState(false);
@@ -160,73 +148,30 @@ export function GitTab({ project, onProjectUpdated, onGitChanged, onNotify }: Gi
 
   if (!detail?.isRepo) {
     return (
-      <div className="rounded-2xl border border-[#E4E7EC] bg-[#FAFBFD] p-6 space-y-5">
-        <div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#EFF4FF] text-[#1D4ED8] text-[11.5px] font-medium mb-2.5">
-            <GitBranch size={13} weight="fill" />
-            尚未初始化 Git 仓库
-          </div>
-          <h3 className="text-[16px] font-bold text-[#111318]">
-            为「{project.name}」一键开启 Git 版本托管
-          </h3>
-          <p className="text-[13px] text-[#525866] mt-1 leading-relaxed">
-            初始化后即可直接在 Portdeck 内查看代码改动 Diff、切换分支、一键提交并与远程仓库同步，再也不怕 Agent 改坏代码无法回滚。
-          </p>
-        </div>
-
-        <div className="space-y-2.5 bg-white rounded-xl border border-[#E4E7EC] p-4">
-          <label className="flex items-start gap-2.5 text-[13px] text-[#111318] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={createGitignore}
-              onChange={(e) => setCreateGitignore(e.target.checked)}
-              className="mt-0.5 accent-[#1D4ED8]"
-            />
-            <div>
-              <div className="font-medium">自动生成通用 .gitignore</div>
-              <div className="text-[11.5px] text-[#64748B]">
-                自动忽略 node_modules、dist、.venv、__pycache__、.env 等大体积与敏感目录
-              </div>
-            </div>
-          </label>
-
-          <label className="flex items-start gap-2.5 text-[13px] text-[#111318] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={initialCommit}
-              onChange={(e) => setInitialCommit(e.target.checked)}
-              className="mt-0.5 accent-[#1D4ED8]"
-            />
-            <div>
-              <div className="font-medium">立即创建初始提交 (chore: initial commit)</div>
-              <div className="text-[11.5px] text-[#64748B]">
-                把当前状态存为基准快照，方便之后随时对比改动
-              </div>
-            </div>
-          </label>
-        </div>
-
-        <button
-          disabled={busy === 'init'}
-          onClick={() =>
-            runAction(
-              'init',
-              () => api.initProjectGit(project.id, { createGitignore, initialCommit }),
-              '已初始化 Git 仓库'
-            )
-          }
-          className="h-10 px-5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[13px] font-semibold inline-flex items-center gap-2 shadow-xs cursor-pointer"
-        >
-          <Sparkle size={15} weight="fill" />
-          {busy === 'init' ? '初始化中...' : '一键初始化 Git 仓库'}
-        </button>
-      </div>
+      <GitInitCard
+        projectName={project.name}
+        busy={busy === 'init'}
+        onInit={(opts) =>
+          runAction('init', () => api.initProjectGit(project.id, opts), '已初始化 Git 仓库')
+        }
+      />
     );
   }
 
+  const createBranch = () => {
+    if (!newBranchName.trim()) return;
+    runAction(
+      'branch',
+      () => api.checkoutGitBranch(project.id, newBranchName.trim(), true),
+      `已创建并切换至分支 ${newBranchName.trim()}`
+    ).then(() => {
+      setNewBranchName('');
+      setShowNewBranch(false);
+    });
+  };
+
   return (
     <div className="space-y-5">
-      {/* Branch, Remote & Sync Bar */}
       <section className="rounded-2xl border border-[#E4E7EC] bg-[#FAFBFD] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap">
@@ -293,9 +238,7 @@ export function GitTab({ project, onProjectUpdated, onGitChanged, onNotify }: Gi
             </button>
             <button
               disabled={Boolean(busy) || !detail.hasRemote}
-              onClick={() =>
-                runAction('pull', () => api.pullGit(project.id), '已从远程拉取最新代码')
-              }
+              onClick={() => runAction('pull', () => api.pullGit(project.id), '已从远程拉取最新代码')}
               title={detail.hasRemote ? 'Pull 拉取远程更新' : '请先配置远程仓库'}
               className="h-8 px-2.5 rounded-xl bg-white hover:bg-[#F4F5F7] disabled:opacity-45 border border-[#D8DCE3] text-[#111318] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
             >
@@ -304,9 +247,7 @@ export function GitTab({ project, onProjectUpdated, onGitChanged, onNotify }: Gi
             </button>
             <button
               disabled={Boolean(busy) || !detail.hasRemote}
-              onClick={() =>
-                runAction('push', () => api.pushGit(project.id), '已推送到远程仓库')
-              }
+              onClick={() => runAction('push', () => api.pushGit(project.id), '已推送到远程仓库')}
               title={detail.hasRemote ? 'Push 推送本地提交' : '请先配置远程仓库'}
               className="h-8 px-3 rounded-xl bg-[#111318] hover:bg-[#1F242D] disabled:opacity-45 text-white text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
             >
@@ -316,40 +257,18 @@ export function GitTab({ project, onProjectUpdated, onGitChanged, onNotify }: Gi
           </div>
         </div>
 
-        {/* Create Branch Inline Row */}
         {showNewBranch && (
           <div className="flex items-center gap-2 pt-1">
             <input
               type="text"
               value={newBranchName}
               onChange={(e) => setNewBranchName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && newBranchName.trim()) {
-                  runAction(
-                    'branch',
-                    () => api.checkoutGitBranch(project.id, newBranchName.trim(), true),
-                    `已创建并切换至分支 ${newBranchName.trim()}`
-                  ).then(() => {
-                    setNewBranchName('');
-                    setShowNewBranch(false);
-                  });
-                }
-              }}
+              onKeyDown={(e) => e.key === 'Enter' && createBranch()}
               placeholder="输入新分支名，如 feat/v2-ui"
               className="flex-1 h-8 px-3 rounded-xl bg-white border border-[#1D4ED8] text-[12.5px] font-mono focus:outline-none"
             />
             <button
-              onClick={() => {
-                if (!newBranchName.trim()) return;
-                runAction(
-                  'branch',
-                  () => api.checkoutGitBranch(project.id, newBranchName.trim(), true),
-                  `已创建并切换至分支 ${newBranchName.trim()}`
-                ).then(() => {
-                  setNewBranchName('');
-                  setShowNewBranch(false);
-                });
-              }}
+              onClick={createBranch}
               className="h-8 px-3 rounded-xl bg-[#1D4ED8] text-white text-[12px] font-medium cursor-pointer"
             >
               创建并切换
@@ -357,7 +276,6 @@ export function GitTab({ project, onProjectUpdated, onGitChanged, onNotify }: Gi
           </div>
         )}
 
-        {/* Remote Origin URL Row */}
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#EAECF0] text-[12px]">
           {editingRemote ? (
             <div className="flex-1 flex items-center gap-1.5">
@@ -371,11 +289,9 @@ export function GitTab({ project, onProjectUpdated, onGitChanged, onNotify }: Gi
               />
               <button
                 onClick={() =>
-                  runAction(
-                    'remote',
-                    () => api.setGitRemote(project.id, remoteInput),
-                    '远程仓库地址已更新'
-                  ).then(() => setEditingRemote(false))
+                  runAction('remote', () => api.setGitRemote(project.id, remoteInput), '远程仓库地址已更新').then(
+                    () => setEditingRemote(false)
+                  )
                 }
                 className="h-8 px-2.5 rounded-lg bg-[#1D4ED8] text-white text-[12px] cursor-pointer"
               >
@@ -407,11 +323,7 @@ export function GitTab({ project, onProjectUpdated, onGitChanged, onNotify }: Gi
         </div>
       </section>
 
-      {/* Quick Commit Composer */}
-      <form
-        onSubmit={handleCommit}
-        className="rounded-2xl border border-[#E4E7EC] bg-white p-4 space-y-3"
-      >
+      <form onSubmit={handleCommit} className="rounded-2xl border border-[#E4E7EC] bg-white p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[13px] font-semibold text-[#111318]">
             快速提交改动 ({detail.files.length} 个变更文件)
@@ -423,7 +335,9 @@ export function GitTab({ project, onProjectUpdated, onGitChanged, onNotify }: Gi
                 type="button"
                 onClick={() =>
                   setCommitMsg((prev) =>
-                    prev.startsWith(pre) ? prev : `${pre} ${prev.replace(/^(feat|fix|ui|refactor|chore):\s*/i, '')}`
+                    prev.startsWith(pre)
+                      ? prev
+                      : `${pre} ${prev.replace(/^(feat|fix|ui|refactor|chore):\s*/i, '')}`
                   )
                 }
                 className="px-1.5 py-0.5 rounded bg-[#F4F5F7] hover:bg-[#EFF4FF] hover:text-[#1D4ED8] text-[#64748B] text-[10.5px] font-mono cursor-pointer"
@@ -483,206 +397,32 @@ export function GitTab({ project, onProjectUpdated, onGitChanged, onNotify }: Gi
         </div>
       </form>
 
-      {/* Working Tree Files */}
-      <section className="rounded-2xl border border-[#E4E7EC] bg-white overflow-hidden">
-        <div className="px-4 py-2.5 bg-[#FAFBFD] border-b border-[#EEF0F4] flex items-center justify-between">
-          <span className="text-[12.5px] font-semibold text-[#111318]">
-            工作区文件变更 ({detail.files.length})
-          </span>
-          {detail.files.length > 0 && (
-            <div className="flex items-center gap-2 text-[11.5px]">
-              <button
-                onClick={() => runAction('stage', () => api.stageGitFiles(project.id))}
-                className="text-[#1D4ED8] hover:underline font-medium cursor-pointer"
-              >
-                全部暂存
-              </button>
-              {detail.stagedCount > 0 && (
-                <button
-                  onClick={() => runAction('unstage', () => api.unstageGitFiles(project.id))}
-                  className="text-[#64748B] hover:text-[#111318] hover:underline cursor-pointer"
-                >
-                  取消暂存
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+      <GitWorkingTree
+        files={detail.files}
+        stagedCount={detail.stagedCount}
+        diffTitle={diffTitle}
+        diffText={diffText}
+        diffLoading={diffLoading}
+        onStageAll={() => runAction('stage', () => api.stageGitFiles(project.id))}
+        onUnstageAll={() => runAction('unstage', () => api.unstageGitFiles(project.id))}
+        onStageFile={(p) => runAction('stage', () => api.stageGitFiles(project.id, [p]))}
+        onUnstageFile={(p) => runAction('unstage', () => api.unstageGitFiles(project.id, [p]))}
+        onDiscardFile={(f) => {
+          if (!window.confirm(`确认丢弃「${f.path}」的本地修改吗？此操作不可撤销。`)) return;
+          runAction('discard', () => api.discardGitFile(project.id, f.path, f.untracked), `已还原 ${f.path}`);
+        }}
+        onOpenFileDiff={handleOpenFileDiff}
+        onCloseDiff={() => setDiffTitle(null)}
+      />
 
-        {detail.files.length === 0 ? (
-          <div className="py-6 px-4 text-center text-[12.5px] text-emerald-700 flex items-center justify-center gap-1.5">
-            <CheckCircle size={16} weight="fill" />
-            工作区干净，没有未提交的修改
-          </div>
-        ) : (
-          <div className="divide-y divide-[#EEF0F4] max-h-[220px] overflow-y-auto">
-            {detail.files.map((f) => (
-              <div
-                key={f.path}
-                className="px-4 py-2 flex items-center justify-between gap-2 hover:bg-[#FAFBFD] text-[12px]"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`w-6 text-center py-0.5 rounded font-mono text-[10.5px] font-bold shrink-0 ${
-                      f.untracked
-                        ? 'bg-emerald-50 text-emerald-700'
-                        : f.statusCode === 'D'
-                        ? 'bg-rose-50 text-rose-700'
-                        : 'bg-amber-50 text-amber-700'
-                    }`}
-                  >
-                    {f.statusCode}
-                  </span>
-                  <button
-                    onClick={() => handleOpenFileDiff(f)}
-                    className="font-mono text-[#111318] hover:text-[#1D4ED8] truncate text-left cursor-pointer"
-                    title={`点击查看 Diff: ${f.path}`}
-                  >
-                    {f.path}
-                  </button>
-                  {f.staged && (
-                    <span className="px-1.5 py-0.2 rounded bg-[#EFF4FF] text-[#1D4ED8] text-[10px] shrink-0">
-                      已暂存
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    onClick={() => handleOpenFileDiff(f)}
-                    title="查看 Diff"
-                    className="p-1 rounded text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#EFF4FF] cursor-pointer"
-                  >
-                    <GitDiff size={13} />
-                  </button>
-                  {f.staged ? (
-                    <button
-                      onClick={() =>
-                        runAction('unstage', () => api.unstageGitFiles(project.id, [f.path]))
-                      }
-                      title="移出暂存区"
-                      className="p-1 rounded text-[#64748B] hover:text-[#111318] hover:bg-[#EEF0F4] cursor-pointer"
-                    >
-                      <Minus size={13} weight="bold" />
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() =>
-                        runAction('stage', () => api.stageGitFiles(project.id, [f.path]))
-                      }
-                      title="暂存此文件"
-                      className="p-1 rounded text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#EFF4FF] cursor-pointer"
-                    >
-                      <Plus size={13} weight="bold" />
-                    </button>
-                  )}
-                  <button
-                    onClick={() => {
-                      if (!window.confirm(`确认丢弃「${f.path}」的本地修改吗？此操作不可撤销。`)) return;
-                      runAction(
-                        'discard',
-                        () => api.discardGitFile(project.id, f.path, f.untracked),
-                        `已还原 ${f.path}`
-                      );
-                    }}
-                    title="丢弃修改"
-                    className="p-1 rounded text-[#94A3B8] hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                  >
-                    <ArrowCounterClockwise size={13} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Expandable Diff Viewer */}
-      {diffTitle && (
-        <section className="rounded-2xl border border-[#1E2430] bg-[#0F1117] text-[#E2E8F0] overflow-hidden">
-          <div className="px-4 py-2 bg-[#161A23] border-b border-white/10 flex items-center justify-between gap-2">
-            <span className="font-mono text-[11.5px] text-sky-300 truncate">{diffTitle}</span>
-            <button
-              onClick={() => setDiffTitle(null)}
-              className="p-1 rounded text-white/60 hover:text-white cursor-pointer"
-            >
-              <X size={14} weight="bold" />
-            </button>
-          </div>
-          <div className="p-3 font-mono text-[11.5px] leading-relaxed max-h-[260px] overflow-auto terminal-scroll">
-            {diffLoading ? (
-              <div className="text-slate-400">正在加载差异内容...</div>
-            ) : (
-              diffText.split('\n').map((line, i) => (
-                <div
-                  key={i}
-                  className={
-                    line.startsWith('+') && !line.startsWith('+++')
-                      ? 'text-emerald-300 bg-emerald-500/10 px-1'
-                      : line.startsWith('-') && !line.startsWith('---')
-                      ? 'text-rose-300 bg-rose-500/10 px-1'
-                      : line.startsWith('@@')
-                      ? 'text-sky-300 px-1'
-                      : 'text-slate-300 px-1'
-                  }
-                >
-                  {line || ' '}
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* Recent Commits Timeline */}
-      <section className="space-y-2.5">
-        <div className="text-[13px] font-semibold text-[#111318]">
-          最近提交记录 ({detail.commits.length})
-        </div>
-        {detail.commits.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[#D8DCE3] p-4 text-[12.5px] text-[#868C98] text-center">
-            暂无提交记录
-          </div>
-        ) : (
-          <div className="rounded-2xl border border-[#E4E7EC] bg-white divide-y divide-[#EEF0F4] overflow-hidden">
-            {detail.commits.map((c) => (
-              <div
-                key={c.hash}
-                className="px-4 py-2.5 hover:bg-[#FAFBFD] flex items-start justify-between gap-3"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 mb-0.5 flex-wrap">
-                    <GitCommit size={14} className="text-[#1D4ED8] shrink-0" />
-                    <button
-                      onClick={() => handleOpenCommitDiff(c.hash, c.shortHash, c.subject)}
-                      className="text-[13px] font-medium text-[#111318] hover:text-[#1D4ED8] text-left truncate cursor-pointer"
-                    >
-                      {c.subject}
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-2 text-[11px] text-[#868C98] pl-5">
-                    <span className="font-mono text-[#475569]">{c.shortHash}</span>
-                    <span>·</span>
-                    <span>{c.author}</span>
-                    <span>·</span>
-                    <span>{c.relativeDate}</span>
-                  </div>
-                </div>
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(c.hash);
-                    onNotify(`已复制提交 Hash ${c.shortHash}`, 'success');
-                  }}
-                  title="复制完整 Hash"
-                  className="p-1.5 rounded-lg text-[#94A3B8] hover:text-[#111318] hover:bg-[#EEF0F4] shrink-0 cursor-pointer"
-                >
-                  <Copy size={13} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      <GitCommitHistory
+        commits={detail.commits}
+        onOpenCommitDiff={handleOpenCommitDiff}
+        onCopyHash={(hash, shortHash) => {
+          navigator.clipboard.writeText(hash);
+          onNotify(`已复制提交 Hash ${shortHash}`, 'success');
+        }}
+      />
     </div>
   );
 }

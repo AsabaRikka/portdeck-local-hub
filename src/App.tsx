@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { api } from './api';
 import type { Project, ProjectCategory } from './types';
@@ -16,14 +16,27 @@ import { ProjectDrawer, type DrawerTab } from './components/projects/ProjectDraw
 import { AddProjectModal } from './components/projects/AddProjectModal';
 import { BrandingModal } from './components/projects/BrandingModal';
 import { PreviewModal } from './components/projects/PreviewModal';
-import { ScannerPanel } from './components/scanner/ScannerPanel';
 import { AddScanRootModal } from './components/scanner/AddScanRootModal';
-import { TrashPanel } from './components/scanner/TrashPanel';
-import { PortManagerPanel } from './components/network/PortManagerPanel';
-import { LanSharePanel } from './components/network/LanSharePanel';
-import { GitCenterPanel } from './components/git/GitCenterPanel';
-import { RemoteNodeWorkspace } from './components/remote/RemoteNodeWorkspace';
 import { AddRemoteNodeModal } from './components/remote/AddRemoteNodeModal';
+
+const ScannerPanel = lazy(() =>
+  import('./components/scanner/ScannerPanel').then((m) => ({ default: m.ScannerPanel }))
+);
+const TrashPanel = lazy(() =>
+  import('./components/scanner/TrashPanel').then((m) => ({ default: m.TrashPanel }))
+);
+const PortManagerPanel = lazy(() =>
+  import('./components/network/PortManagerPanel').then((m) => ({ default: m.PortManagerPanel }))
+);
+const LanSharePanel = lazy(() =>
+  import('./components/network/LanSharePanel').then((m) => ({ default: m.LanSharePanel }))
+);
+const GitCenterPanel = lazy(() =>
+  import('./components/git/GitCenterPanel').then((m) => ({ default: m.GitCenterPanel }))
+);
+const RemoteNodeWorkspace = lazy(() =>
+  import('./components/remote/RemoteNodeWorkspace').then((m) => ({ default: m.RemoteNodeWorkspace }))
+);
 
 export default function App() {
   const [activeView, setActiveView] = useState<NavView>('all');
@@ -211,7 +224,14 @@ export default function App() {
 
         <main className="flex-1 overflow-y-auto px-6 py-6">
           <div className="max-w-[1440px] mx-auto">
-            {remote.activeRemoteNode ? (
+            <Suspense
+              fallback={
+                <div className="bg-white rounded-2xl border border-[#E4E7EC] p-12 text-center text-[13px] text-[#64748B]">
+                  正在加载工作台模块...
+                </div>
+              }
+            >
+              {remote.activeRemoteNode ? (
               <RemoteNodeWorkspace
                 node={remote.activeRemoteNode}
                 inspecting={
@@ -325,6 +345,7 @@ export default function App() {
                 onNotify={notify}
               />
             )}
+            </Suspense>
           </div>
         </main>
       </div>

@@ -1,4 +1,4 @@
-# Portdeck · 本地与多机组网 Web 项目控制台
+# Portdeck 本地与多机组网 Web 项目控制台
 
 Portdeck 是一套面向本地多 Agent 工程目录与 Tailscale / 局域网多机协同的 Web 项目控制中心，提供项目自动扫描、一键启停、实时日志、端口冲突可视化、局域网/Tailscale 反向代理共享、Git 版本管理、网页图标与标题定制，以及多机组网远程检索与控制能力。
 
@@ -22,7 +22,7 @@ Portdeck 是一套面向本地多 Agent 工程目录与 Tailscale / 局域网多
 ## 目录架构
 
 ```text
-Portdeck 本地服务台（P60）/
+portdeck-local-hub/
 ├── AGENTS.md                       # 项目级工程与命令规范
 ├── start_portdeck.bat              # Windows 桌面一键启动脚本（ASCII + CRLF）
 ├── scripts/                        # 无窗静默启动脚本（start_portdeck_silent.vbs）
